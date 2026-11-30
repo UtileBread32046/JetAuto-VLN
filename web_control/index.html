@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>JetAuto 控制台</title>
+<style>
+  /* ===== Catppuccin Mocha (现成深色主题, 柔和不刺眼) ===== */
+  :root {
+    --bg: #1e1e2e;        /* Base */
+    --panel: #181825;     /* Mantle */
+    --surface: #313244;   /* Surface0 */
+    --surface-hi: #45475a;/* Surface1 */
+    --border: #45475a;
+    --text: #cdd6f4;      /* Text */
+    --muted: #a6adc8;     /* Subtext0 */
+    --green: #a6e3a1; --red: #f38ba8; --yellow: #f9e2af;
+    --blue: #89b4fa; --mauve: #cba6f7; --peach: #fab387;
+    --radius: 14px;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-user-select:none; user-select:none; }
+  body { font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+         background:var(--bg); color:var(--text); min-height:100vh;
+         display:flex; flex-direction:column; align-items:center; padding:14px 12px 36px; }
+
+  /* ---- 顶栏: 标题 + 页签 + 状态, 一处收纳 ---- */
+  .topbar { width:100%; max-width:720px; display:flex; align-items:center; gap:12px;
+            flex-wrap:wrap; margin-bottom:16px; }
+  .brand { font-size:19px; font-weight:800; letter-spacing:2px; color:var(--mauve); }
+  .tabs { display:flex; gap:6px; background:var(--panel); border:1px solid var(--border);
+          border-radius:12px; padding:4px; }
+  .tab-btn { font-family:inherit; font-size:14px; padding:7px 16px; border:none; border-radius:9px;
+             background:transparent; color:var(--muted); cursor:pointer; transition:all .12s; }
+  .tab-btn.active { background:var(--surface-hi); color:var(--text); font-weight:600; }
+  .statusbar { margin-left:auto; display:flex; gap:8px; font-size:13.5px; flex-wrap:wrap; }
+  .statusbar span { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:5px 12px; }
+  .ok  { color:var(--green); } .warn { color:var(--yellow); } .bad { color:var(--red); }
+
+  .tab-page { display:none; width:100%; max-width:720px;
+              flex-direction:column; align-items:center; }
+  .tab-page.active { display:flex; }
+
+  /* ---- 开车区 ---- */
+  .panel { display:flex; gap:30px; align-items:center; flex-wrap:wrap; justify-content:center; margin-bottom:6px; }
+  .pad { display:grid; grid-template-columns:repeat(3,66px); grid-template-rows:repeat(3,66px); gap:8px; }
+  .key { background:var(--surface); border:1px solid var(--border); border-bottom-width:3px; border-radius:14px;
+         display:flex; align-items:center; justify-content:center; font-size:21px; font-weight:700;
+         color:var(--text); transition:all .05s; cursor:pointer; }
+  .key.active { background:var(--blue); border-color:var(--blue); color:#1e1e2e; transform:translateY(2px);
+                border-bottom-width:1px; box-shadow:0 0 16px rgba(137,180,250,.5); }
+  .key.stop { background:rgba(243,139,168,.12); border-color:var(--red); color:var(--red); font-size:15px; }
+  .key.stop.active { background:var(--red); color:#1e1e2e; }
+  .hint { color:var(--muted); font-size:13px; text-align:center; margin-top:10px; line-height:1.8; }
+  .ctrls { display:flex; flex-direction:column; gap:14px; min-width:240px; }
+  .ctrl label { font-size:13.5px; color:var(--muted); display:flex; justify-content:space-between; margin-bottom:5px; }
+  .ctrl label span { color:var(--blue); }
+  input[type=range] { width:100%; accent-color:#89b4fa; height:22px; }
+  .twist { background:var(--panel); border:1px solid var(--border); border-radius:10px;
+           padding:9px 14px; font-size:13.5px; color:var(--muted); }
+  .twist b { color:var(--blue); font-weight:400; }
+
+  /* ---- 卡片 ---- */
+  .stack { width:100%; display:flex; flex-direction:column; gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:var(--radius); padding:16px 18px; }
+  .card-head { display:flex; align-items:center; gap:12px; margin-bottom:12px; flex-wrap:wrap; }
+  .card-ico { font-size:24px; }
+  .card-title { font-size:16.5px; font-weight:700; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .chip { font-size:12.5px; font-weight:400; color:var(--muted); background:var(--surface);
+          border:1px solid var(--border); border-radius:12px; padding:2px 10px; }
+  .card-sub { font-size:13.5px; color:var(--muted); margin-top:4px; line-height:1.6; }
+  .badge { margin-left:auto; font-size:13px; padding:5px 14px; border-radius:16px;
+           border:1px solid var(--border); background:var(--surface); color:var(--muted); white-space:nowrap; }
+  .badge.on   { color:var(--green); border-color:rgba(166,227,161,.5); }
+  .badge.busy { color:var(--yellow); border-color:rgba(249,226,175,.5); }
+  .card-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .btn { font-family:inherit; font-size:14.5px; padding:10px 18px; border-radius:11px;
+         border:1px solid var(--border); border-bottom-width:3px; background:var(--surface);
+         color:var(--text); cursor:pointer; transition:all .08s; }
+  .btn:hover:not(:disabled) { filter:brightness(1.2); }
+  .btn:active:not(:disabled) { transform:translateY(2px); border-bottom-width:1px; }
+  .btn:disabled { opacity:.35; cursor:not-allowed; }
+  .btn.go { background:rgba(166,227,161,.1); border-color:rgba(166,227,161,.45); color:var(--green); }
+  .btn.sv { background:rgba(137,180,250,.1); border-color:rgba(137,180,250,.45); color:var(--blue); }
+  .btn.st { background:rgba(243,139,168,.1); border-color:rgba(243,139,168,.45); color:var(--red); }
+  .card-msg { font-size:13.5px; color:var(--muted); margin-top:11px; text-align:center; min-height:16px; line-height:1.6; }
+  .tab-note { font-size:13px; color:var(--muted); margin-top:12px; text-align:center; line-height:1.7; }
+
+  /* ---- 地图 ---- */
+  #mapwrap { width:100%; margin-top:16px; background:var(--panel); border:1px solid var(--border);
+             border-radius:var(--radius); padding:10px; position:relative; }
+  #mapcanvas { display:block; border-radius:10px; background:#11111b; width:100%; height:auto; }
+  #mapdim { position:absolute; inset:10px; display:none; align-items:center; justify-content:center;
+            background:rgba(30,30,46,.82); color:var(--yellow); font-size:15px; line-height:1.8;
+            text-align:center; border-radius:10px; pointer-events:none; padding:0 20px; }
+  .maplabel { position:absolute; top:22px; left:24px; font-size:13px; color:var(--muted);
+              background:rgba(30,30,46,.8); padding:3px 10px; border-radius:6px; }
+
+  /* ---- 图库浮层 ---- */
+  .gal-back { position:fixed; inset:0; background:rgba(17,17,27,.78); display:none;
+              z-index:100; align-items:flex-start; justify-content:center; overflow:auto; padding:24px; }
+  .gal-back.show { display:flex; }
+  .gal-box { background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:18px;
+             max-width:900px; width:100%; }
+  .gal-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; }
+  .gal-head b { color:var(--text); font-size:16px; }
+  .gal-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px,1fr)); gap:12px; }
+  .gal-item { background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden;
+              cursor:pointer; transition:filter .12s; }
+  .gal-item:hover { filter:brightness(1.2); }
+  .gal-item img { width:100%; height:130px; object-fit:cover; display:block; background:#11111b; }
+  .gal-cap { font-size:12.5px; color:var(--muted); padding:7px 9px; word-break:break-all; }
+  .gal-empty { color:var(--muted); text-align:center; padding:30px; font-size:14px; }
+  .lightbox { position:fixed; inset:0; background:rgba(17,17,27,.94); display:none;
+              z-index:101; align-items:center; justify-content:center; flex-direction:column;
+              cursor:zoom-out; }
+  .lightbox.show { display:flex; }
+  .lightbox img { max-width:94vw; max-height:86vh; border:1px solid var(--border); border-radius:8px; }
+  .lightbox .lb-cap { color:var(--text); margin-top:12px; font-size:14px; }
+
+  @media (max-width:560px) {
+    .topbar { gap:8px; }
+    .statusbar { margin-left:0; width:100%; justify-content:center; }
+    .panel { gap:18px; }
+  }
+</style>
+</head>
+<body>
+
+  <div class="topbar">
+    <div class="brand">JETAUTO</div>
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="drive">🚗 开车</button>
+      <button class="tab-btn" data-tab="mapping">🗺️ 建图</button>
+      <button class="tab-btn" data-tab="service">⚙️ 服务</button>
+    </nav>
+    <div class="statusbar">
+      <span id="conn" class="bad">● 未连接</span>
+      <span>🔋 <b id="bat" class="warn">--</b> V</span>
+      <span>⚡ <b id="odo" class="ok">0.00</b> m/s</span>
+    </div>
+  </div>
+
+  <!-- ======== 页1: 开车 ======== -->
+  <section id="tab-drive" class="tab-page active">
+    <div class="panel">
+      <div class="pad">
+        <div class="key" data-k="q" style="visibility:hidden"></div>
+        <div class="key" data-k="w">W</div>
+        <div class="key" data-k="q" style="visibility:hidden"></div>
+        <div class="key" data-k="a">A</div>
+        <div class="key stop" data-k=" ">停</div>
+        <div class="key" data-k="d">D</div>
+        <div class="key" data-k="arrowleft">↺</div>
+        <div class="key" data-k="s">S</div>
+        <div class="key" data-k="arrowright">↻</div>
+      </div>
+      <div class="ctrls">
+        <div class="ctrl">
+          <label>线速度 <span id="linv">0.25 m/s</span></label>
+          <input type="range" id="lin" min="0.05" max="0.40" step="0.05" value="0.25">
+        </div>
+        <div class="ctrl">
+          <label>角速度 <span id="angv">0.90 rad/s</span></label>
+          <input type="range" id="ang" min="0.2" max="1.5" step="0.1" value="0.9">
+        </div>
+        <div class="twist">指令 <b id="tw">x 0.00 · y 0.00 · z 0.00</b></div>
+      </div>
+    </div>
+    <div class="hint">
+      松开按键即停 · 失焦/断网 1 秒自动停车 · 支持组合键斜走 · 手机按住虚拟按键不放<br>
+      🎯 启动导航后：点地图空地 → 车自动走过去 · 按任意方向键随时接管取消
+    </div>
+    <div id="mapwrap">
+      <canvas id="mapcanvas" width="640" height="420"></canvas>
+      <div id="mapdim"></div>
+      <div class="maplabel">平面地图 · <span id="mapstat">等待地图…</span> · 点空地=车走过去 ·
+        <span id="calibbtn" style="cursor:pointer; color:#89b4fa;">📍 校准位置</span> ·
+        <span id="rotbtn" style="cursor:pointer; color:#89b4fa;">🔄 转图</span> ·
+        <span id="followbtn" style="cursor:pointer; color:#a6adc8;">🗺 固定图</span> ·
+        <span id="lmbtn" style="cursor:pointer; color:#a6e3a1;">📌 记地标</span></div>
+      <div class="maplabel" id="navmsg" style="top:auto; bottom:22px; display:none; color:#f9e2af; max-width:85%;"></div>
+
+    </div>
+  </section>
+
+  <!-- ======== 页2: 建图 ======== -->
+  <section id="tab-mapping" class="tab-page">
+    <div class="stack">
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">🗺️</span>
+          <div>
+            <div class="card-title">平面建图 <span class="chip">雷达 · 给导航用</span></div>
+            <div class="card-sub">激光扫描画黑白平面地图 —— 跑一圈「结束」，存下的图就是导航的底图。<b>建图过程中想看地图，切「🚗 开车」页。</b></div>
+          </div>
+          <span id="slambadge" class="badge">● 检测中…</span>
+        </div>
+        <div class="card-actions">
+          <button class="btn go" id="slamstart">▶ 开始平面建图</button>
+          <button class="btn sv"  id="slamsave" disabled>💾 中途存档</button>
+          <button class="btn st"  id="slamstop" disabled>⏹ 结束并存图</button>
+        </div>
+        <div class="card-msg" id="slammsg">开始 = 清空重来 · 存档 = 不停车保存进度 · 结束 = 存图并停止</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">📸</span>
+          <div>
+            <div class="card-title">3D 实景建图 <span class="chip">相机 · 出彩色点云</span></div>
+            <div class="card-sub">相机边走边拍，出可旋转的彩色 3D 模型。与平面建图不能同时开（抢地图坐标）。</div>
+          </div>
+          <span id="vslambadge" class="badge">● 检测中…</span>
+        </div>
+        <div class="card-actions">
+          <button class="btn go" id="vslamstart">▶ 开始 3D 实景建图</button>
+          <button class="btn st"  id="vslamstop" disabled>⏹ 结束并出 3D 图</button>
+          <button class="btn sv"  id="vslamview">🗻 看 3D 图</button>
+          <button class="btn sv" id="galbtn">🖼 图库</button>
+        </div>
+        <div class="card-msg" id="vslammsg">启动含相机复位+配对约 2~4 分钟（此处实时显示进度）· 慢速开（≤0.2m/s）· 一轮 ≤15 分钟</div>
+      </div>
+
+    </div>
+    <div class="tab-note">💡 两种建图共用小车与地图坐标，同一时间只跑一种 · 车停住 = 暂停建图</div>
+  </section>
+
+  <!-- ======== 页3: 服务 ======== -->
+  <section id="tab-service" class="tab-page">
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">⚙️</span>
+          <div>
+            <div class="card-title">服务自愈 <span class="chip">出问题再点</span></div>
+            <div class="card-sub">某个部件没数据/没反应时，点对应按钮重启它</div>
+          </div>
+          <span id="svcbadge" class="badge">● 检测中…</span>
+        </div>
+        <div class="card-actions">
+          <button class="btn go" id="svcchassis">⟳ 底盘</button>
+          <button class="btn go" id="svclidar">⟳ 雷达</button>
+          <button class="btn go" id="svcnavstart" disabled>▶ 启动导航</button>
+          <button class="btn st"  id="svcnavstop" disabled>⏹ 停导航</button>
+          <button class="btn st"  id="svcreboot">⟳⟳ 全部重启</button>
+        </div>
+        <div class="card-msg" id="svcmsg">重启底盘会清零里程（odom）· 启动导航含自动定位，约 1~2 分钟，期间车不要动 · 全部重启约 1 分钟，页面自动重连</div>
+      </div>
+    </div>
+    <div class="card" id="memcard">
+      <div class="card-head">
+        <span class="card-ico">🧠</span>
+        <div>
+          <div class="card-title">空间记忆 <span class="chip">地标 · 足迹 · 轨迹</span></div>
+          <div class="card-sub">点图导航、位置校准都基于这份记忆。文件: maps/spatial_memory.json</div>
+        </div>
+        <button class="btn sv" id="memrefresh">↻ 刷新</button>
+      </div>
+      <div id="memlist" style="font-size:14px; line-height:1.9; color:#a6adc8; max-height:220px; overflow:auto;">加载中…</div>
+    </div>
+    <div class="tab-note">💡 平时不用管这页 —— 底盘/雷达断流有看护自动救，这里是你手动兜底的入口</div>
+  </section>
+
+<script>
+
+// ===== 🧠 空间记忆卡片 =====
+function loadMemory() {
+  fetch('/api/memory').then(r => r.json()).then(d => {
+    const el = document.getElementById('memlist');
+    const lm = Object.entries(d.landmarks || {});
+    let html = '';
+    html += `📍 当前定位: ` + (d.pose ? `(${d.pose.x}, ${d.pose.y}) 朝向 ${d.pose.yaw_deg}°` : '无 (导航未启动)') + '<br>';
+    html += `🧭 足迹记忆: ${d.visited_cells} 格` + (d.visited_shape ? ` (${d.visited_shape[0]}×${d.visited_shape[1]})` : '') + '<br>';
+    html += `📍 地标 ${lm.length} 个:` + (lm.length ? '<br>' : ' (空)');
+    for (const [name, l] of lm) {
+      html += `&nbsp;&nbsp;· <b style="color:#cdd6f4">${name}</b> (${l.x}, ${l.y})` + (l.note ? ` — ${l.note}` : '') + '<br>';
+    }
+    html += `🧭 轨迹点: ${(d.trail || []).length} 条`;
+    el.innerHTML = html;
+  }).catch(e => { document.getElementById('memlist').textContent = '加载失败: ' + e; });
+}
+document.getElementById('memrefresh').onclick = loadMemory;
+// 服务页可见时自动刷新一次 (切页时刷新)
+const _origTabHandler = () => {};
+new MutationObserver(() => {
+  if (document.getElementById('tab-service').classList.contains('active')) loadMemory();
+}).observe(document.getElementById('tab-service'), {attributes: true, attributeFilter: ['class']});
+
+const ws = new WebSocket((location.protocol==='https:'?'wss://':'ws://') + location.host + '/ws');
+const keys = new Set();
+let lin = 0.25, ang = 0.9;
+
+const connEl = document.getElementById('conn');
+ws.onopen = () => { connEl.textContent = '● 已连接'; connEl.className = 'ok'; ws.send(JSON.stringify({type:'speed', lin, ang})); };
+ws.onclose = () => { connEl.textContent = '● 重连中…'; connEl.className = 'warn';
+                     setTimeout(() => location.reload(), 2000); };
+let lastMsgAt = Date.now();
+// 数据看门狗: status本应0.5s一条, 4s没消息=半开连接(浏览器收不到onclose),
+// 主动断开踢出重连, 别让按键打进黑洞
+setInterval(() => { if (ws.readyState === 1 && Date.now() - lastMsgAt > 4000) ws.close(); }, 1000);
+ws.onmessage = e => {
+  lastMsgAt = Date.now();
+  const m = JSON.parse(e.data);
+  if (m.type === 'status') {
+    document.getElementById('bat').textContent = m.battery_v.toFixed(2);
+    document.getElementById('bat').className = m.battery_v < 10.0 ? 'bad' : 'ok';
+    document.getElementById('odo').textContent = m.odom_lin.toFixed(2);
+    if (m.mem && m.mem.landmarks) { memLms = m.mem.landmarks; }
+    if (m.type === 'visited') { visData = m; }
+    if (m.slam) applySlam(m.slam);
+    if (m.svc) applySvc(m.svc);
+    if (m.vslam) applyVslam(m.vslam);
+    if (m.nav) { navState = m.nav; updateNavUi(); }
+  } else if (m.type === 'slam') {
+    applySlam(m);
+  } else if (m.type === 'svc') {
+    applySvc(m);
+  } else if (m.type === 'vslam') {
+    applyVslam(m);
+  } else if (m.type === 'cam') {
+    // 图库浮层开着才画(防关掉后仍在途的帧); 直接 data URL 上屏
+    if (typeof galOpen !== 'undefined' && galOpen) {
+      document.getElementById('camimg').src = 'data:image/jpeg;base64,' + m.jpg;
+      document.getElementById('camcap').textContent =
+        '实时相机(车眼里的世界) · ' + new Date().toLocaleTimeString();
+    }
+  }
+};
+
+// ======== 页签切换 (记忆上次停留的页) ========
+document.querySelectorAll('.tab-btn').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('.tab-page').forEach(p => p.classList.toggle('active', p.id === 'tab-' + b.dataset.tab));
+  try { localStorage.setItem('jt_tab', b.dataset.tab); } catch(e) {}
+});
+try {
+  const t = localStorage.getItem('jt_tab');
+  if (t) { const b = document.querySelector(`.tab-btn[data-tab="${t}"]`); if (b) b.click(); }
+} catch(e) {}
+
+// ======== 平面建图控制 ========
+let slamRunning = false;
+function applySlam(s) {
+  const badge = document.getElementById('slambadge');
+  const bStart = document.getElementById('slamstart');
+  const bSave  = document.getElementById('slamsave');
+  const bStop  = document.getElementById('slamstop');
+  if (s.msg) document.getElementById('slammsg').textContent = s.msg;
+  if (s.busy) {
+    badge.textContent = '⏳ 处理中…'; badge.className = 'badge busy';
+    bStart.disabled = bSave.disabled = bStop.disabled = true;
+    return;
+  }
+  slamRunning = !!s.running;
+  badge.textContent = slamRunning ? '● 建图中' : '● 未建图';
+  badge.className = 'badge ' + (slamRunning ? 'on' : '');
+  bStart.textContent = slamRunning ? '🔄 重新开始' : '▶ 开始平面建图';
+  bSave.disabled = bStop.disabled = !slamRunning;
+  bStart.disabled = false;   // 随时可重开（有确认框防误触）
+}
+document.getElementById('slamstart').onclick = () => {
+  if (slamRunning && !confirm('重新开始会【丢弃当前平面地图】重来，确定？')) return;
+  ws.send(JSON.stringify({type:'slam', cmd:'start'}));
+};
+document.getElementById('slamsave').onclick = () => {
+  ws.send(JSON.stringify({type:'slam', cmd:'save'}));
+};
+document.getElementById('slamstop').onclick = () => {
+  if (!confirm('结束平面建图：先保存地图再停止，确定？')) return;
+  ws.send(JSON.stringify({type:'slam', cmd:'stop'}));
+};
+
+// ======== 3D 实景建图控制 ========
+let vslamRunning = false;
+function applyVslam(v) {
+  const badge = document.getElementById('vslambadge');
+  const bStart = document.getElementById('vslamstart');
+  const bStop  = document.getElementById('vslamstop');
+  if (v.msg) document.getElementById('vslammsg').textContent = v.msg;
+  if (v.busy) {
+    badge.textContent = '⏳ 处理中…'; badge.className = 'badge busy';
+    bStart.disabled = bStop.disabled = true;
+    return;
+  }
+  vslamRunning = !!v.running;
+  badge.textContent = vslamRunning ? '● 3D 建图中' : '● 未建图';
+  badge.className = 'badge ' + (vslamRunning ? 'on' : '');
+  bStart.textContent = vslamRunning ? '🔄 重新开始' : '▶ 开始 3D 实景建图';
+  bStop.disabled = !vslamRunning;
+  bStart.disabled = false;
+  // 从忙碌转空闲且消息带成图字样 → 建图收尾完成, 自动弹图库
+  if (_prevVslamBusy && !v.busy && v.msg &&
+      (v.msg.includes('已更新') || v.msg.includes('三视图已出'))) {
+    setTimeout(openGallery, 2000);
+  }
+  _prevVslamBusy = !!v.busy;
+}
+document.getElementById('vslamstart').onclick = () => {
+  if (vslamRunning && !confirm('重新开始会【丢弃当前 3D 地图】重来，确定？')) return;
+  if (!vslamRunning && !confirm('开始 3D 实景建图？相机复位+配对通常 2~4 分钟（页面会显示进度），期间车不要动')) return;
+  ws.send(JSON.stringify({type:'vslam', cmd:'start'}));
+};
+document.getElementById('vslamstop').onclick = () => {
+  if (!confirm('结束 3D 建图：先渲染点云图再保存地图库，确定？')) return;
+  ws.send(JSON.stringify({type:'vslam', cmd:'stop'}));
+};
+document.getElementById('vslamview').onclick = () => {
+  window.open('/img/rtabmap_3d.png?t=' + Date.now(), '_blank');
+};
+
+// ======== 服务管理面板 ========
+let svcNav = false;    // 导航栈在跑 (status.svc.nav) — 决定地图点击是否发导航目标
+function applySvc(s) {
+  svcNav = !!s.nav;
+  const badge = document.getElementById('svcbadge');
+  if (s.msg) document.getElementById('svcmsg').textContent = s.msg;
+  const anyDown = !s.chassis || !s.lidar;
+  badge.textContent = (s.chassis ? '●底盘' : '○底盘') + ' ' +
+                      (s.lidar ? '●雷达' : '○雷达') + ' ' +
+                      (s.nav ? '●导航' : '○导航');
+  badge.className = 'badge ' + (s.busy ? 'busy' : (anyDown ? '' : 'on'));
+  document.getElementById('svcnavstart').disabled = s.busy || s.nav;
+  document.getElementById('svcnavstop').disabled = s.busy || !s.nav;
+  ['svcchassis', 'svclidar', 'svcreboot'].forEach(
+    id => document.getElementById(id).disabled = s.busy);
+}
+document.getElementById('svcchassis').onclick = () => {
+  if (!confirm('重启底盘驱动？odom 会清零')) return;
+  ws.send(JSON.stringify({type:'svc', cmd:'restart_chassis'}));
+};
+document.getElementById('svclidar').onclick = () => {
+  if (!confirm('重启雷达驱动？(含USB自愈, 最长约1分钟)')) return;
+  ws.send(JSON.stringify({type:'svc', cmd:'restart_lidar'}));
+};
+document.getElementById('svcnavstart').onclick = () => {
+  if (!confirm('启动导航？含全局定位, 约1-2分钟, 期间车不要动')) return;
+  ws.send(JSON.stringify({type:'svc', cmd:'start_nav'}));
+};
+document.getElementById('svcnavstop').onclick = () => {
+  ws.send(JSON.stringify({type:'svc', cmd:'stop_nav'}));
+};
+document.getElementById('svcreboot').onclick = () => {
+  if (!confirm('全部重启所有服务？约1分钟, 页面会自动重连')) return;
+  ws.send(JSON.stringify({type:'svc', cmd:'reboot_all'}));
+};
+
+function send(k, down) { ws.send(JSON.stringify({type:'key', key:k, down})); }
+function updateTwist() {
+  let x=0, y=0, z=0;
+  if (keys.has('w')) x += lin;  if (keys.has('s')) x -= lin;
+  if (keys.has('a')) y += lin;  if (keys.has('d')) y -= lin;
+  if (keys.has('arrowleft'))  z += ang;
+  if (keys.has('arrowright')) z -= ang;
+  document.getElementById('tw').textContent = `x ${x.toFixed(2)} · y ${y.toFixed(2)} · z ${z.toFixed(2)}`;
+}
+
+function press(k) { keys.add(k); send(k, true); document.querySelectorAll(`[data-k="${k}"]`).forEach(el=>el.classList.add('active')); updateTwist(); }
+function release(k) { keys.delete(k); send(k, false); document.querySelectorAll(`[data-k="${k}"]`).forEach(el=>el.classList.remove('active')); updateTwist(); }
+function estop() { keys.clear(); send(' ', true); document.querySelectorAll('.key').forEach(el=>el.classList.remove('active')); updateTwist(); }
+
+const VALID = ['w','a','s','d','arrowleft','arrowright'];
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); estop(); return; }
+  if (!VALID.includes(k) || keys.has(k)) return;
+  e.preventDefault(); press(k);
+});
+window.addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (VALID.includes(k) || k===' ') release(k); });
+window.addEventListener('blur', () => [...keys].forEach(release));
+
+// 触屏支持：按住虚拟按键
+document.querySelectorAll('.key[data-k]').forEach(el => {
+  const k = el.dataset.k;
+  const dn = e => { e.preventDefault(); if (k===' ') estop(); else if (!keys.has(k)) press(k); };
+  const up = e => { e.preventDefault(); if (k!==' ') release(k); };
+  el.addEventListener('touchstart', dn, {passive:false});
+  el.addEventListener('touchend', up, {passive:false});
+  el.addEventListener('touchcancel', up, {passive:false});
+  el.addEventListener('mousedown', dn);
+  el.addEventListener('mouseup', up);
+  el.addEventListener('mouseleave', e => { if (keys.has(k)) release(k); });
+});
+
+// ======== SLAM 迷你地图 ========
+const cv = document.getElementById('mapcanvas'), ctx = cv.getContext('2d');
+let mapInfo = null, mapBytes = null, pose = null, scan = null, trail = [];
+let lastMapAt = 0;   // 最后一次收到地图的时间 — 判断画布是不是在装死
+let viewNow = null;  // draw() 每帧刷新的视野参数 — 点击反算世界坐标用
+let navState = null; // 点图导航状态 {msg, goal, active} — 服务端推送
+let calibMode = false, calibDown = null, calibPrev = null; // 📍位姿校准状态
+let memLms = {};     // 空间记忆地标 {name: {x,y,note}} — status 持续推送
+let visData = null;    // visited 覆盖层 {w,h,data}
+let mapRot = 0;      // 地图旋转角(弧度) — 建图坐标系朝向每轮不同, 用户自助转图对齐习惯
+let followCar = false; // 视野跟随车位 (默认关: 图静止)
+function canvasToWorld(cx_, cy_) {
+  // 画布像素 → 世界坐标: 先逆旋转(图是旋转着画的), 再走视野逆变换
+  let dx = cx_ - cv.width / 2, dy = cy_ - cv.height / 2;
+  const c = Math.cos(-mapRot), s = Math.sin(-mapRot);
+  const rx = dx * c - dy * s;
+  const ry = dx * s + dy * c;
+  dx = rx + cv.width / 2;
+  dy = ry + cv.height / 2;
+  return [(dx - cv.width / 2) / viewNow.scale + viewNow.cx,
+          (cv.height / 2 - dy) / viewNow.scale + viewNow.cy];
+}
+
+ws.addEventListener('message', e => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'map') {
+    mapInfo = m;
+    lastMapAt = Date.now();
+    mapBytes = atob(m.data);                      // 每格一字节(原值+1)
+    document.getElementById('mapstat').textContent = `${m.w}×${m.h} 格 · ${(m.w*m.res).toFixed(1)}m`;
+  } else if (m.type === 'pose') {
+    pose = m;
+    if (trail.length === 0 || Math.hypot(m.x-trail[trail.length-1][0], m.y-trail[trail.length-1][1]) > 0.05)
+      trail.push([m.x, m.y]);
+    if (trail.length > 3000) trail.shift();
+  } else if (m.type === 'scan') {
+    scan = m;
+  } else if (m.type === 'nav') {
+    navState = m;
+    updateNavUi();
+  }
+});
+
+// 地图状态浮层: 没建图时明确说出来, 别冻着一张旧图让用户以为坏了
+setInterval(() => {
+  const dim = document.getElementById('mapdim');
+  const stale = Date.now() - lastMapAt > 8000;
+  let txt = null;
+  if (vslamRunning)        txt = '📸 3D 实景建图中 — 平面图暂停刷新<br>结束后点「🗻 看 3D 图」看彩色点云成果';
+  else if (slamRunning && stale) txt = '⏳ 平面建图中，等待雷达数据…（车动起来才出图）';
+  else if (!slamRunning && svcNav) txt = null;   // 导航底图由服务端持续推送, 不是旧图
+  else if (!slamRunning && stale)
+    txt = mapInfo ? '⏸ 未在建图 — 画面是最后一帧旧图<br>点「▶ 开始平面建图」后恢复实时更新'
+                  : '⏸ 未在建图 — 点「建图」页的「▶ 开始平面建图」后此处实时更新';
+  if (txt) { dim.innerHTML = txt; dim.style.display = 'flex'; }
+  else dim.style.display = 'none';
+}, 1000);
+
+function worldToPx(x, y, view) {                  // 世界坐标→画布像素
+  return [ (x - view.cx) * view.scale + cv.width/2,
+           cv.height/2 - (y - view.cy) * view.scale ];
+}
+
+function draw() {
+  ctx.fillStyle = '#11111b'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.save();
+  ctx.translate(cv.width / 2, cv.height / 2); ctx.rotate(mapRot);
+  ctx.translate(-cv.width / 2, -cv.height / 2);
+  if (!mapInfo || !mapBytes) { requestAnimationFrame(draw); return; }
+  // 视野: 11-25 改默认**全图固定**(图静止, 车箭头在图上走) — 旧版视野跟车,
+  // 定位修正时整张图跟着平移, 用户感知"图会动". 「🎯跟车」按钮切回跟随模式.
+  const half = Math.max(mapInfo.w, mapInfo.h) * mapInfo.res / 2;
+  const scale = Math.min(cv.width, cv.height) * 0.92 / (half * 2);
+  let cx = mapInfo.ox + mapInfo.w * mapInfo.res / 2;   // 图几何中心 (固定)
+  let cy = mapInfo.oy + mapInfo.h * mapInfo.res / 2;
+  if (followCar && pose) { cx = pose.x; cy = pose.y; }
+  const view = {cx, cy, scale};
+  viewNow = view;
+
+  // 栅格
+  const img = ctx.createImageData(mapInfo.w, mapInfo.h);
+  for (let i = 0; i < mapInfo.w * mapInfo.h; i++) {
+    const v = mapBytes.charCodeAt(i) - 1;         // 还原 -1..100
+    let c = 49;                                   // 未知 → 深灰
+    if (v >= 0) c = 235 - v * 2.1;                // 0→白 100→黑
+    const p = i * 4;
+    img.data[p] = img.data[p+1] = img.data[p+2] = c > 255 ? 255 : c;
+    img.data[p+3] = 255;
+  }
+  const tmp = document.createElement('canvas');
+  tmp.width = mapInfo.w; tmp.height = mapInfo.h;
+  tmp.getContext('2d').putImageData(img, 0, 0);
+  // 地图: ROS 行0是世界最低行(左下角), 画布y向下 → 负y缩放翻转, 否则整图上下镜像
+  const [ox, oy] = worldToPx(mapInfo.ox, mapInfo.oy, view);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(ox, oy); ctx.scale(mapInfo.res * scale, -mapInfo.res * scale);
+  ctx.drawImage(tmp, 0, 0);
+  ctx.restore();
+
+  // 轨迹
+  if (trail.length > 1) {
+    ctx.strokeStyle = 'rgba(166,227,161,.8)'; ctx.lineWidth = 2; ctx.beginPath();
+    trail.forEach(([x, y], i) => { const [px, py] = worldToPx(x, y, view);
+                                   i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.stroke();
+  }
+
+  // 雷达点 (服务端已变换成 map 世界坐标点, 含雷达180°安装修正)
+  if (scan) {
+    ctx.fillStyle = 'rgba(137,180,250,.9)';
+    for (const [wx, wy] of scan.pts) {
+      const [px, py] = worldToPx(wx, wy, view);
+      ctx.fillRect(px - 1, py - 1, 2, 2);
+    }
+  }
+
+  // 机器人箭头
+  if (pose) {
+    const [px, py] = worldToPx(pose.x, pose.y, view);
+    ctx.save(); ctx.translate(px, py); ctx.rotate(-pose.yaw);
+    ctx.fillStyle = '#fab387';
+    ctx.beginPath(); ctx.moveTo(9, 0); ctx.lineTo(-6, 5); ctx.lineTo(-6, -5);
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+
+  // 🧭 visited 探索记忆覆盖层 (半透明绿)
+  if (visData && visData.w === mapInfo.w && visData.h === mapInfo.h) {
+    const vimg = ctx.createImageData(visData.w, visData.h);
+    for (let i = 0; i < visData.w * visData.h; i++) {
+      const v = visData.data.charCodeAt(i) - 1;      // 0..32
+      if (v > 0) {
+        const p = i * 4;
+        vimg.data[p] = 40; vimg.data[p+1] = 166; vimg.data[p+2] = 60;
+        vimg.data[p+3] = Math.min(160, v * 10);       // 去过越多次越不透明
+      }
+    }
+    const vtmp = document.createElement('canvas');
+    vtmp.width = visData.w; vtmp.height = visData.h;
+    vtmp.getContext('2d').putImageData(vimg, 0, 0);
+    const [vox, voy] = worldToPx(mapInfo.ox, mapInfo.oy, view);
+    ctx.save();
+    ctx.translate(vox, voy); ctx.scale(mapInfo.res * view.scale, -mapInfo.res * view.scale);
+    ctx.drawImage(vtmp, 0, 0);
+    ctx.restore();
+  }
+
+  // 📌 空间记忆地标: 绿点+名字
+  for (const [nm, lm] of Object.entries(memLms)) {
+    const [gx, gy] = worldToPx(lm.x, lm.y, view);
+    if (gx < -30 || gy < -30 || gx > cv.width + 30 || gy > cv.height + 30) continue;
+    ctx.fillStyle = '#a6e3a1';
+    ctx.beginPath(); ctx.arc(gx, gy, 5, 0, 6.2832); ctx.fill();
+    ctx.font = '12px sans-serif';
+    ctx.fillText(nm, gx + 8, gy - 6);
+  }
+
+  // 📍 校准手势预览: 绿色起点圈 + 朝向箭头
+  if (calibPrev) {
+    ctx.strokeStyle = '#a6e3a1'; ctx.fillStyle = 'rgba(166,227,161,.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(calibPrev.x0, calibPrev.y0, 7, 0, 6.2832);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(calibPrev.x0, calibPrev.y0);
+    ctx.lineTo(calibPrev.x1, calibPrev.y1); ctx.stroke();
+    const ang = Math.atan2(calibPrev.y1 - calibPrev.y0, calibPrev.x1 - calibPrev.x0);
+    ctx.beginPath();
+    ctx.moveTo(calibPrev.x1, calibPrev.y1);
+    ctx.lineTo(calibPrev.x1 - 10*Math.cos(ang - 0.5), calibPrev.y1 - 10*Math.sin(ang - 0.5));
+    ctx.moveTo(calibPrev.x1, calibPrev.y1);
+    ctx.lineTo(calibPrev.x1 - 10*Math.cos(ang + 0.5), calibPrev.y1 - 10*Math.sin(ang + 0.5));
+    ctx.stroke();
+  }
+
+  // 点图导航目标: 黄圈十字 + 车→目标虚线 (navState.goal 由服务端推送)
+  if (navState && navState.goal) {
+    const [gx, gy] = navState.goal;
+    if (pose) {
+      const [rx, ry] = worldToPx(pose.x, pose.y, view);
+      const [tx, ty] = worldToPx(gx, gy, view);
+      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = 'rgba(249,226,175,.55)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const [px, py] = worldToPx(gx, gy, view);
+    ctx.strokeStyle = '#f9e2af'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(px, py, 9, 0, 6.2832); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(px - 14, py); ctx.lineTo(px - 5, py);
+    ctx.moveTo(px + 5, py);  ctx.lineTo(px + 14, py);
+    ctx.moveTo(px, py - 14); ctx.lineTo(px, py - 5);
+    ctx.moveTo(px, py + 5);  ctx.lineTo(px, py + 14);
+    ctx.stroke();
+    ctx.fillStyle = '#f9e2af';
+    ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+  }
+  ctx.restore();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ======== 点图导航: 点击地图空地 → 车走过去 ========
+// (需导航已启动; 服务端二次校验范围/障碍, 按任意方向键随时接管取消)
+const navmsgEl = document.getElementById('navmsg');
+function updateNavUi() {
+  navmsgEl.textContent = navState && navState.msg ? navState.msg : '';
+  navmsgEl.style.display = navmsgEl.textContent ? 'block' : 'none';
+  cv.style.cursor = svcNav ? 'crosshair' : 'default';
+}
+updateNavUi();
+// ======== 📍 校准位置: 地图上点车位 + 拖出朝向 → set_pose (RViz 同款交互) ========
+const calibBtn = document.getElementById('calibbtn');
+function setCalibMode(on) {
+  calibMode = on;
+  calibBtn.textContent = on ? '📍 点车位+拖朝向…(再点取消)' : '📍 校准位置';
+  calibBtn.style.color = on ? '#f9e2af' : '#89b4fa';
+  cv.style.cursor = on ? 'crosshair' : (svcNav ? 'crosshair' : 'default');
+}
+calibBtn.onclick = () => setCalibMode(!calibMode);
+const rotBtn = document.getElementById('rotbtn');
+rotBtn.onclick = () => {
+  mapRot = (mapRot + Math.PI / 2) % (Math.PI * 2);   // 每点转90°
+  rotBtn.textContent = '🔄 转图(' + Math.round(mapRot * 180 / Math.PI) + '°)';
+};
+const lmBtn = document.getElementById('lmbtn');
+lmBtn.onclick = () => {
+  const nm = prompt('地标名字 (如: 机器人/玻璃门/厕所):');
+  if (!nm) return;
+  ws.send(JSON.stringify({type: 'set_landmark', name: nm}));
+  lmBtn.textContent = '📌 已记:' + nm;
+  setTimeout(() => { lmBtn.textContent = '📌 记地标'; }, 2500);
+};
+const followBtn = document.getElementById('followbtn');
+followBtn.onclick = () => {
+  followCar = !followCar;
+  followBtn.textContent = followCar ? '🎯 跟车中' : '🗺 固定图';
+  followBtn.style.color = followCar ? '#f9e2af' : '#a6adc8';
+};
+function px2canvas(e) {
+  const r = cv.getBoundingClientRect();
+  const k = cv.width / r.width;          // CSS宽≠属性宽, 折回画布像素
+  return {x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k};
+}
+cv.addEventListener('mousedown', e => {
+  if (!calibMode || !viewNow) return;
+  calibDown = px2canvas(e);
+  calibPrev = null;
+  e.preventDefault();
+});
+cv.addEventListener('mousemove', e => {
+  if (!calibMode || !calibDown) return;
+  const p = px2canvas(e);
+  calibPrev = {x0: calibDown.x, y0: calibDown.y, x1: p.x, y1: p.y};
+});
+cv.addEventListener('mouseup', e => {
+  if (!calibMode || !calibDown || !viewNow) return;
+  const p = px2canvas(e);
+  const dx = p.x - calibDown.x, dy = p.y - calibDown.y;
+  calibDown = null;
+  const prev = calibPrev;
+  calibPrev = null;
+  if (Math.hypot(dx, dy) < 6 || !prev) return;    // 无拖动=没给朝向, 忽略
+  // 画布像素 → 世界坐标 (与点图导航同一套逆变换)
+  const [wx, wy] = canvasToWorld(prev.x0, prev.y0);
+  const yawDeg = Math.atan2(-dy, dx) * 180 / Math.PI - mapRot * 180 / Math.PI;
+  ws.send(JSON.stringify({type: 'set_pose', x: +wx.toFixed(2), y: +wy.toFixed(2), yaw: +yawDeg.toFixed(0)}));
+  setCalibMode(false);
+});
+cv.addEventListener('click', e => {
+  if (calibMode || !viewNow) return;              // 校准模式下点击=校准手势, 不发目标
+  const r = cv.getBoundingClientRect();
+  // canvas CSS 宽 ≠ 属性宽(640), 点击坐标先按显示比例折回画布像素
+  const k = cv.width / r.width;
+  const px = (e.clientX - r.left) * k, py = (e.clientY - r.top) * k;
+  // draw() 投影的逆变换: 画布像素 → 世界坐标 (米)
+  const [wx, wy] = canvasToWorld(px, py);
+  ws.send(JSON.stringify({type: 'nav_goal', cmd: 'goto', x: +wx.toFixed(3), y: +wy.toFixed(3)}));
+});
+
+// 心跳
+setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({type:'beat'})); }, 300);
+// 页面隐藏 → 停车
+document.addEventListener('visibilitychange', () => { if (document.hidden) [...keys].forEach(release); });
+
+// 速度滑块
+document.getElementById('lin').oninput = e => { lin = +e.target.value;
+  document.getElementById('linv').textContent = lin.toFixed(2) + ' m/s';
+  ws.send(JSON.stringify({type:'speed', lin, ang})); };
+document.getElementById('ang').oninput = e => { ang = +e.target.value;
+  document.getElementById('angv').textContent = ang.toFixed(1) + ' rad/s';
+  ws.send(JSON.stringify({type:'speed', lin, ang})); };
+// _prevVslamBusy: 图库脚本块(下方)读取, 判断"忙碌→空闲"自动弹图库
+let _prevVslamBusy = false;
+</script>
+<div class="gal-back" id="galback">
+  <div class="gal-box">
+    <div class="gal-head">
+      <b>🖼 图库 · 3D 成果与相机画面</b>
+      <button class="btn" id="galclose">✕ 关闭</button>
+    </div>
+    <div class="gal-item" style="margin-bottom:14px; cursor:default;">
+      <img id="camimg" style="width:100%; height:auto; min-height:120px; max-height:280px; object-fit:contain; background:#11111b;" alt="">
+      <div class="gal-cap" id="camcap">实时相机 — 3D 建图中才有画面（车眼里的世界）</div>
+    </div>
+    <a href="/3d" target="_blank" class="btn sv" style="display:block; text-align:center; margin-bottom:14px; text-decoration:none;">
+      🌐 交互式 3D 查看 — 点云可拖转/缩放（建图结束后可用）</a>
+    <div class="gal-grid" id="galgrid"></div>
+  </div>
+</div>
+<div class="lightbox" id="lightbox">
+  <img id="lbimg" alt="">
+  <div class="lb-cap" id="lbcap"></div>
+</div>
+<script>
+// ======== 图库浮层: 动态列 /img/ 全部图片, 点缩略图放大, Esc 关闭 ========
+// 必须放在浮层 div 之后(元素已存在), 且独立于主脚本 — 主脚本崩=开车控制死
+let galOpen = false;
+function openGallery() {
+  fetch('/api/images?t=' + Date.now()).then(r => r.json()).then(d => {
+    const groups = d.groups || [];
+    const grid = document.getElementById('galgrid');
+    grid.innerHTML = groups.length ? '' :
+      '<div class="gal-empty">还没有图片 — 跑一次 3D 建图就有了</div>';
+    // 每轮建图一个分组; 组内先"成果图"(给人看)再"诊断图"(调试用)
+    const RESULT_HINT = {
+      'rtabmap_3d.png':       '🖼 彩色3D主图',
+      'rtabmap_3d_full_top.png': '🗺 俯视图',
+      'rtabmap_3d_full_side.png': '🗺 侧视图',
+      'rtabmap_3d_full_occ.png': '🗺 占据栅格(导航用)',
+      'vslam_overview.png':   '🖼 本轮总览',
+    };
+    for (const g of groups) {
+      const head = document.createElement('div');
+      head.style.cssText = 'grid-column:1/-1; margin-top:6px; padding:6px 10px; font-size:14px; font-weight:700;' +
+        'color:#89b4fa; background:rgba(137,180,250,.08); border:1px solid rgba(137,180,250,.3); border-radius:8px;';
+      head.textContent = '📸 ' + g.label + ' 的建图成果 (' + (g.result.length + g.diag.length) + ' 张)';
+      grid.appendChild(head);
+      const add = (f, tag) => {
+        const it = document.createElement('div'); it.className = 'gal-item';
+        const hint = RESULT_HINT[f.name] || tag;
+        it.innerHTML = `<img loading="lazy" src="/img/${f.name}?t=${f.mtime}">` +
+          `<div class="gal-cap"><b style="color:#cdd6f4">${hint}</b><br>${f.human} · ${f.kb}KB</div>`;
+        it.onclick = () => showLightbox(f);
+        grid.appendChild(it);
+      };
+      for (const f of g.result) add(f, '成果图');
+      if (g.diag.length) {
+        const dh = document.createElement('div');
+        dh.style.cssText = 'grid-column:1/-1; font-size:12.5px; color:#a6adc8; padding:4px 10px;';
+        dh.textContent = '🔧 诊断图（特征配对过程记录，不用细看）';
+        grid.appendChild(dh);
+      }
+      for (const f of g.diag) add(f, '诊断图');
+    }
+    document.getElementById('galback').classList.add('show');
+    galOpen = true;
+    // 实时相机: 打开图库才订阅(后端 30Hz RGB 按需, 关图库立即还 CPU)
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({type:'camreq', on:true}));
+  }).catch(e => { alert('图库加载失败: ' + e); });
+}
+function showLightbox(f) {
+  document.getElementById('lbimg').src = '/img/' + f.name + '?t=' + f.mtime;
+  document.getElementById('lbcap').textContent = f.name + ' · ' + f.human;
+  document.getElementById('lightbox').classList.add('show');
+}
+function closeLightbox() { document.getElementById('lightbox').classList.remove('show'); }
+function closeGallery()  {
+  document.getElementById('galback').classList.remove('show');
+  galOpen = false;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({type:'camreq', on:false}));
+  closeLightbox();
+}
+document.getElementById('galbtn').onclick = openGallery;
+document.getElementById('galclose').onclick = closeGallery;
+document.getElementById('lightbox').onclick = closeLightbox;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+</script>
+</body>
+</html>

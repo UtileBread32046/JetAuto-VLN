@@ -1,0 +1,1 @@
+<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo" priority="2"/><NetworkInterface name="eno1" priority="1"/></Interfaces><AllowMulticast>spdp</AllowMulticast></General></Domain></CycloneDDS>

@@ -1,0 +1,20 @@
+top - 20:54:14 up  1:59,  0 users,  load average: 8.46, 5.94, 3.52
+Tasks:  39 total,   2 running,  37 sleeping,   0 stopped,   0 zombie
+%Cpu(s): 40.9 us,  9.1 sy, 28.8 ni, 18.2 id,  0.0 wa,  1.5 hi,  1.5 si,  0.0 st
+MiB Mem :   3963.9 total,    422.6 free,   2671.1 used,    870.2 buff/cache
+MiB Swap:   4029.9 total,   3964.2 free,     65.7 used.   1070.1 avail Mem 
+
+  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+25356 ubuntu    25   5  680768  76368  35280 S 100.0   1.9   1:34.04 python3
+ 1247 ubuntu    20   0 1223408  76100  29712 S  37.5   1.9  23:26.46 python3
+ 1009 ubuntu    20   0  695188  60380  28016 S  25.0   1.5  28:34.00 ros_robot+
+  296 ubuntu    20   0 6145120 325736  77064 S  12.5   8.0   3:18.33 claude
+ 1005 ubuntu    20   0  545140  58700  27428 R  12.5   1.4  16:38.64 joint_sta+
+25121 ubuntu    20   0  502780  24484  16200 S  12.5   0.6   0:18.52 lifecycle+
+ 1011 ubuntu    20   0  622356  60420  27888 S   6.2   1.5   4:29.11 odom_publ+
+ 1014 ubuntu    20   0  431556  26836  18236 S   6.2   0.7  11:55.72 ekf_node
+ 1016 ubuntu    20   0  630348  67216  28760 S   6.2   1.7   5:47.67 servo_con+
+ 1159 ubuntu    20   0  498068  23324  14460 S   6.2   0.6   4:06.77 sllidar_n+
+25107 ubuntu    20   0  408716  30368  21812 S   6.2   0.7   0:09.90 map_server
+               total        used        free      shared  buff/cache   available
+Mem:            3963        2671         422          27         870        1069

@@ -1,0 +1,19 @@
+<!--
+  探索专用 BT v3 (11-29) — 纯流水线, 零恢复层.
+  崩溃史: 默认 BT 5 处 ClearEntireCostmap + Spin/BackUp 恢复循环, 在规划失败时
+  与 DWB 控制环并发风暴 → controller_server SIGSEGV (真车 3 崩 + 台架复现).
+  v1: clear→Wait → 530s 才崩 (改善但恢复循环仍在).
+  v3: 彻底去掉 RecoveryNode — 失败直接返回给 explorer2, 它自己有完整的
+  恢复层 (目标黑名单/超时拉黑/重选目标), nav2 的恢复循环在探索场景纯属
+  并发风暴源. 谁的职责谁扛: nav2 只管规划+执行, 恢复归探索器.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <PipelineSequence name="ExploreNavigate">
+      <RateController hz="1.0">
+        <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+      </RateController>
+      <FollowPath path="{path}" controller_id="FollowPath"/>
+    </PipelineSequence>
+  </BehaviorTree>
+</root>

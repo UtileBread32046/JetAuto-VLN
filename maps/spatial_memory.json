@@ -1,0 +1,54 @@
+{
+ "landmarks": {
+  "链路诊断": {
+   "x": 9.9,
+   "y": 9.9,
+   "yaw": null,
+   "note": "diag",
+   "t": 1795952608
+  }
+ },
+ "trail": [
+  {
+   "t": 1795661584,
+   "x": -0.992,
+   "y": -0.213,
+   "note": "explore"
+  },
+  {
+   "t": 1795944552,
+   "x": -0.179,
+   "y": 0.8,
+   "note": "explore"
+  },
+  {
+   "t": 1795944583,
+   "x": -0.177,
+   "y": 0.802,
+   "note": "explore"
+  },
+  {
+   "t": 1795946061,
+   "x": 1.129,
+   "y": 1.038,
+   "note": "explore"
+  }
+ ],
+ "map_fingerprint": null,
+ "last_explore": {
+  "t": 1795946061,
+  "points": 1,
+  "coverage_pct": 0.4
+ },
+ "last_explore2": {
+  "t": 1796025973,
+  "end_reason": "complete",
+  "coverage_pct": 20.22810890360559,
+  "volt_mv": 11798,
+  "home": [
+   0.0,
+   0.0
+  ],
+  "blacklisted": 4
+ }
+}

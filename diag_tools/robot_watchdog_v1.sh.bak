@@ -1,0 +1,188 @@
+#!/bin/bash
+# robot_watchdog.sh — 全车统一看护 v3 (11-15, 三合一)
+# 合并 chassis_watchdog(odom断流) + web_watchdog(挂死) + dds_watchdog(server膨胀)
+# 并新增 USB autosuspend 常驻刷新(设备重枚举后内核默认回 auto, 一次性
+# usb_fix_power 管不住, 11-15 实测相机头已回归 auto → 雷达定时炸弹).
+#
+# 设计修正(对旧三件套的教训):
+#   1. 探针一律"自然退出"(python 内部限时循环+正常 shutdown), 不用 timeout 硬杀
+#      — 硬杀的 DDS 参与者=幽灵记录, 正是 dds_watchdog 头部写的 server 膨胀根因,
+#        旧看护自己每 30s 生产一个幽灵(自相矛盾, 11-15 实锤).
+#   2. odom 断流时区分两种死因: 先重启 Discovery Server(轻,零副作用), 下轮仍断
+#      才重启底盘 — 不再两个看护各赌一种死因互相干扰.
+#   3. 幂等: start_chassis/start_web 都会拉起本看护, pids_of 防重.
+#   4. 全部动作写日志 /tmp/robot_watchdog.log, 事后可审计.
+#   5. 单实例硬互斥(11-16 实锤双实例: start_chassis/start_web 两处 alive() 防重在
+#      启动窗口有竞态, 双实例各跑一份重启逻辑互相踩). flock 独占锁.
+#      ⚠ fd 9 必须在所有 spawn 处 9>&- 关闭: bash 的 exec 9>>file 无 close-on-exec,
+#      子进程(→launch→全部节点)会继承 fd 9 = 锁被整棵进程树共享,
+#      watchdog 死后锁仍被孙子进程持有, 新实例永远起不来(11-16 实锤泄漏一遍).
+exec 9>>/tmp/robot_watchdog.lock
+flock -n 9 || exit 0
+DDS_ENV='FASTRTPS_DEFAULT_PROFILES_FILE=/home/ubuntu/diag_tools/udp_only.xml ROS_DISCOVERY_SERVER=127.0.0.1:11811'
+ROS_SETUP='source /opt/ros/humble/setup.bash >/dev/null 2>&1; source /home/ubuntu/ros2_ws/install/setup.bash >/dev/null 2>&1'
+LOG=/tmp/robot_watchdog.log
+START_SH=/home/ubuntu/start_robot.sh
+
+pids_of() {
+    pgrep -f "$1" 2>/dev/null | while read -r pid; do
+        [ "$pid" = "$$" ] && continue
+        [ "$pid" = "$PPID" ] && continue
+        echo "$pid"
+    done
+}
+log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+# ---------- 探针: 自然退出, 无 timeout ----------
+# 用法: probe_topic <话题> <类型odom|imu> <限时秒>; 输出到 stdout 无, exit code 判定
+probe_topic() {
+    env $DDS_ENV bash -c "$ROS_SETUP; exec python3 - \"$1\" \"$2\" \"$3\"" 9>&- <<'PYEOF'
+import rclpy, time, sys
+topic, kind, limit = sys.argv[1], sys.argv[2], float(sys.argv[3))
+mod = 'nav_msgs.msg' if kind == 'odom' else 'sensor_msgs.msg'
+name = 'Odometry' if kind == 'odom' else 'Imu'
+Cls = getattr(__import__(mod, fromlist=['msg']), name)
+rclpy.init()
+n = rclpy.create_node('wd_probe_%s' % kind)
+c = [0]
+n.create_subscription(Cls, topic, lambda m: c.__setitem__(0, c[0] + 1), 5)
+t0 = time.time()
+while time.time() - t0 < limit and c[0] < 2:
+    rclpy.spin_once(n, timeout_sec=0.3)
+n.destroy_node()
+rclpy.shutdown()          # 正常退出: 不留幽灵参与者
+sys.exit(0 if c[0] >= 2 else 1)
+PYEOF
+}
+
+usb_refresh() {
+    # 幂等: 只写当前不是 on 的口, 每轮成本≈读几个 sysfs 文件
+    for f in /sys/bus/usb/devices/*/power/control; do
+        [ "$(cat "$f" 2>/dev/null)" = "on" ] || echo on 2>/dev/null > "$f" \
+            || echo on | sudo tee "$f" >/dev/null 2>&1
+    done
+}
+
+web_restart() {
+    log "web 判定挂死 → 两段式清理重启"
+    for p in $(pids_of '[s]erver\.py'); do kill -TERM "$p" 2>/dev/null; done
+    sleep 3
+    for p in $(pids_of '[s]erver\.py'); do sudo kill -9 "$p" 2>/dev/null; done
+    for i in $(seq 1 10); do
+        awk '$2 ~ /:1F9A$/ && $4 == "0A"' /proc/net/tcp 2>/dev/null | grep -q . || break
+        sleep 1
+    done
+    cd /home/ubuntu/web_control || return 1
+    setsid nohup env $DDS_ENV python3 server.py 9>&- >> /tmp/web.log 2>&1 &
+    mark_ts web
+    for i in $(seq 1 12); do
+        sleep 5
+        curl -sf --max-time 3 http://127.0.0.1:8090/health 9>&- >/dev/null 2>&1 && { log "web 重启成功"; return 0; }
+    done
+    log "web 重启后 60s 仍不就绪, 下一轮继续"
+    return 1
+}
+
+chassis_restart() {
+    log "odom 仍断流(DDS重启无效) → 重启底盘"
+    bash "$START_SH" chassis 9>&- >> "$LOG" 2>&1
+    mark_ts chassis
+    log "底盘重启完成, 下轮验证"
+}
+
+dds_restart() {
+    log "重启 Discovery Server (:11811)"
+    for p in $(pids_of '[f]ast-discovery-server'); do sudo kill "$p" 2>/dev/null; done
+    sleep 2
+    setsid nohup sudo env $DDS_ENV bash -c \
+        "$ROS_SETUP >/dev/null 2>&1 && exec fastdds discovery -i 0 -l 127.0.0.1 -p 11811" \
+        9>&- >> /tmp/dds_server.log 2>&1 &
+    local t0=$(date +%s)
+    until awk '$2 ~ /:2E23$/' /proc/net/udp 2>/dev/null | grep -q . \
+          || [ $(( $(date +%s) - t0 )) -gt 10 ]; do sleep 1; done
+    mark_ts dds
+    log "DDS Server 端口 $([ $(( $(date +%s) - t0 )) -le 10 ] && echo 已就绪 || echo 未就绪)"
+}
+
+busy_protect() {
+    # 建图/配对/导航进行中 → 不动底盘和 DDS(打断=丢帧/断图); web 挂死重启不受限
+    pgrep -f 'sync_slam_toolbox_node|async_slam_toolbox_node' >/dev/null && return 0
+    pgrep -f 'rtabmap_slam/rtabmap' >/dev/null && return 0
+    [ -f /tmp/vslam_pairing_status ] \
+        && [ "$(cat /tmp/vslam_pairing_status 2>/dev/null)" = "progress" ] && return 0
+    pgrep -f 'ekf_loc\.py' >/dev/null && return 0
+    return 1
+}
+
+log "═══ robot_watchdog v3 上线 (pid $$) ═══"
+round=0
+dds_ok_streak=0
+# ---- 宽限期 (11-16 死循环根因修复) ----
+# 机制: DDS server 重启后所有 participant 要重新配对(期间探针必失败);
+#       chassis restart 后 launch 全家+EKF 初始化 ~40s 且串口错位需要对齐;
+#       web 重启后 CPU 饱和 health 响应慢. 无宽限 → 下一轮探针必失败 →
+#       再次 restart → 永不收敛(11-15 20:00~11-16 10:00 实锤 13h 死循环).
+GRACE_DDS=45; GRACE_CHASSIS=100; GRACE_WEB=60
+TS_FILE=/tmp/robot_watchdog_ts
+# 时间戳跨实例持久化(11-16 10:13 实锤: 新实例 last_ts=0, 上线第一轮就误判
+# 又动一次 DDS — 不知道前任刚动过). 动作时写文件, 上线时读.
+last_dds_ts=0; last_chassis_ts=0; last_web_ts=0
+[ -f "$TS_FILE" ] && read -r last_dds_ts last_chassis_ts last_web_ts < "$TS_FILE" 2>/dev/null || true
+save_ts() { echo "$last_dds_ts $last_chassis_ts $last_web_ts" > "$TS_FILE" 2>/dev/null; }
+mark_ts() {  # mark_ts dds|chassis|web
+    case "$1" in
+        dds) last_dds_ts=$(date +%s) ;;
+        chassis) last_chassis_ts=$(date +%s) ;;
+        web) last_web_ts=$(date +%s) ;;
+    esac
+    save_ts
+}
+in_grace() {  # in_grace <变量名ts> <宽限秒>: 在宽限期内 return 0
+    [ $(( $(date +%s) - ${!1} )) -lt "$2" ]
+}
+while true; do
+    sleep 30
+    round=$((round+1))
+    usb_refresh
+
+    # ---- 1. web health (不受 busy_protect 限制: 挂死必须救; 但重启后给回稳宽限) ----
+    if in_grace last_web_ts $GRACE_WEB; then
+        :
+    elif curl -sf --max-time 3 http://127.0.0.1:8090/health 9>&- >/dev/null 2>&1; then
+        web_fail=0
+    else
+        web_fail=$((web_fail+1))
+        log "web health 探活失败(第${web_fail}次)"
+        [ "$web_fail" -ge 2 ] && { web_fail=0; web_restart; }
+    fi
+
+    # ---- 2. odom 流(底盘内部死亡 或 DDS server 膨胀, 二者共用此探针) ----
+    if pgrep -f 'controller\.launch\.py' >/dev/null 2>&1; then
+        if in_grace last_chassis_ts $GRACE_CHASSIS || in_grace last_dds_ts $GRACE_DDS; then
+            :   # 刚动过底盘/DDS: 配对与对齐窗口内, 只等不判
+        elif probe_topic /odom odom 6; then
+            odom_fail=0
+        else
+            odom_fail=$((odom_fail+1))
+            if busy_protect; then
+                log "odom 断流但建图/导航进行中 → 只记录不动手(第${odom_fail}次)"
+            elif [ $((odom_fail % 2)) -eq 1 ]; then
+                dds_restart          # 第一次失败: 赌 DDS server 膨胀(轻, 零副作用)
+            else
+                chassis_restart      # DDS 重启后仍断: 赌底盘内部死亡(odom_publisher家族病)
+            fi
+        fi
+    fi
+
+    # ---- 3. 每10轮(约5分钟)做一次 imu 深探测(odom 探不到的接收线程死, IMU 才是真信号) ----
+    if [ $((round % 10)) -eq 0 ] && pgrep -f 'controller\.launch\.py' >/dev/null 2>&1; then
+        if ! probe_topic /ros_robot_controller/imu_raw imu 8; then
+            if busy_protect || in_grace last_chassis_ts $GRACE_CHASSIS; then
+                log "IMU 断流但建图/导航进行中 → 只记录"
+            else
+                log "IMU 25s级断流(接收线程死特征: odom可能还在假活) → 重启底盘"
+                chassis_restart
+            fi
+        fi
+    fi
+done

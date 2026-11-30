@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Arm
+Comment=Arm Program
+Encoding=UTF-8
+Exec=bash /home/jetauto/jetauto_software/arm_pc/arm.sh
+Terminal=false
+MultipleArgs=false
+Type=Application
+Categories=Application;Development;
+StartupNotify=true
+Icon=/home/jetauto/jetauto_software/arm_pc/resources/arm.png

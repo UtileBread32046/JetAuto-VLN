@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# tf_fresh.py — /odom 位姿即时重发为 odom→base_footprint TF
+# 根因: 底盘TF发布环打戳落后0.7~2.7s(Nano满载), rtabmap按图像戳查TF必
+#       "extrapolation into the future"; 而/odom话题戳只落后~0.4s且与图像戳对齐.
+# 做法: 订/odom, 位姿原样、戳用odom自身的, 重发TF → TF缓冲里就有新鲜戳条目,
+#       查询按最近邻插值, 旧慢条目不影响.
+import rclpy
+from rclpy.node import Node
+from nav_msgs.msg import Odometry
+from geometry_msgs.msg import TransformStamped
+import tf2_ros
+
+
+class TFFresh(Node):
+    def __init__(self):
+        super().__init__('tf_fresh')
+        self.br = tf2_ros.TransformBroadcaster(self)
+        self.n = 0
+        self.create_subscription(Odometry, '/odom', self.on_odom, 30)
+        # 相机的静态TF(光学坐标系)由驱动一次性锁存发在 /tf_static 上 —— 对 UDP-only
+        # 读者(rtabmap/桥全是)永远投不出去(11-14 实锤: tf2_echo 直接报 frame 不存在,
+        # rtabmap 每帧 "Could not convert rgb/depth msgs"). 这里 1Hz 周期性重播在 /tf
+        # (volatile 周期发=实测可靠), 三条链拼出完整 TF 树:
+        #   odom→base_footprint(URDF树)→…→depth_cam_link ⇒camera_link ⇒ 光学系
+        self.statics = []
+        for parent, child in (('depth_cam_link', 'camera_link'),
+                              ('camera_link', 'camera_color_optical_frame'),
+                              ('camera_link', 'camera_depth_optical_frame')):
+            t = TransformStamped()
+            t.header.frame_id = parent
+            t.child_frame_id = child
+            # 恒等(depth_cam_link≡camera_link) + 标准光学旋转(ROS体坐标→光学Z朝前)
+            if child.endswith('_optical_frame'):
+                t.transform.rotation.x = -0.5
+                t.transform.rotation.y = 0.5
+                t.transform.rotation.z = -0.5
+                t.transform.rotation.w = 0.5
+            else:
+                t.transform.rotation.w = 1.0
+            self.statics.append(t)
+        self.create_timer(1.0, self.beat_statics)
+        self.get_logger().info('tf_fresh: /odom → TF + 相机静态TF 1Hz重播 上线')
+
+    def beat_statics(self):
+        now = self.get_clock().now().to_msg()
+        for t in self.statics:
+            t.header.stamp = now
+            self.br.sendTransform(t)
+
+    def on_odom(self, m):
+        t = TransformStamped()
+        t.header.stamp = m.header.stamp
+        t.header.frame_id = m.header.frame_id or 'odom'
+        t.child_frame_id = m.child_frame_id or 'base_footprint'
+        t.transform.translation.x = m.pose.pose.position.x
+        t.transform.translation.y = m.pose.pose.position.y
+        t.transform.translation.z = m.pose.pose.position.z
+        t.transform.rotation = m.pose.pose.orientation
+        self.br.sendTransform(t)
+        self.n += 1
+        if self.n % 500 == 0:
+            self.get_logger().info(f'已桥 {self.n} 条')
+
+
+def main():
+    rclpy.init()
+    rclpy.spin(TFFresh())
+
+
+if __name__ == '__main__':
+    main()

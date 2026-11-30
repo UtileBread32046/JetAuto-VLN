@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>3D 实景 · 点击导航</title>
+<style>
+  html, body { margin:0; height:100%; background:#0b0d10; overflow:hidden;
+               font-family:system-ui, sans-serif; touch-action:none; }
+  canvas { display:block; width:100vw; height:100vh; cursor:grab; }
+  canvas.drag { cursor:grabbing; }
+  canvas.nav { cursor:crosshair; }
+  #hud { position:fixed; top:10px; left:12px; color:#8b949e; font-size:12px;
+         background:rgba(13,17,23,.7); padding:8px 12px; border-radius:8px; line-height:1.6; }
+  #navline { color:#f9e2af; }
+  #err { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+         color:#f85149; font-size:15px; text-align:center; z-index:5; }
+  a { color:#58a6ff; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="hud">
+  <b style="color:#e6edf3">3D 实景 · 点击导航 [v11]</b> · 拖动旋转 · 滚轮/双指缩放 · 轻点场景=车走过去<br>
+  <span id="stat">加载点云…</span> · <a href="javascript:void(0)" id="modebtn" style="color:#a6e3a1">🎨 渲染: 标准</a><br>
+  <a href="/">← 返回控制页</a> · <a href="javascript:location.reload()">↻ 重新加载</a><br>
+  <span id="navline">连接小车中…</span>
+</div>
+<div id="err"></div>
+<script>
+// 零依赖点云查看器: 透视投影 + 画家算法(远→近) + 轨迹球. 5万点手机流畅.
+// v11: + WS 实时车位/导航目标标记 + 点击场景下发导航目标 (服务端校验)
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let PTS = null;                       // Float32Array [x,y,z,r,g,b] × N
+let camYaw = 0.6, camPitch = 0.35, camDist = 4.0;   // 初始俯视: 与 clamp[0,1.35] 同侧, 不从仰视态起步
+let target = [0, 0, 0];
+let dragging = false, lastX = 0, lastY = 0, pinch0 = 0;
+let autoSpin = true;
+let camBasis = null;                  // 本帧相机基向量 — 点击拾取反算射线用
+
+// ---- WS: 车位/导航状态 (与控制页同一通道; 服务端按连接数自动开关重话题订阅) ----
+let ws = null, wsUp = false;
+let robotPose = null;    // {x, y, yaw} map 系 — 3D 建图中是 rtabmap 系, 导航中是导航底图系
+let navSt = null;        // {msg, goal, active}
+let pendingGoal = null;  // 刚点下还没收到服务端确认的目标 [x, y]
+const navline = document.getElementById('navline');
+
+function wsSend(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+function updateNavHud() {
+  if (!wsUp)      { navline.textContent = '⚠ 未连上车 — 刷新页面或稍候'; cv.classList.remove('nav'); return; }
+  cv.classList.toggle('nav', !!navSt && navSt.active);
+  navline.textContent = navSt && navSt.msg ? navSt.msg : '点场景空地 = 让车走过去 (需先在控制页启动导航)';
+}
+
+function wsConnect() {
+  try {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  } catch (e) { setTimeout(wsConnect, 3000); return; }
+  ws.onopen = () => { wsUp = true; updateNavHud(); };
+  ws.onclose = () => { wsUp = false; updateNavHud(); setTimeout(wsConnect, 3000); };
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (m.type === 'pose') {
+      robotPose = m;
+    } else if (m.type === 'nav') {
+      pendingGoal = null;            // 服务端已定论(确认/拒绝), 撤掉本地幽灵标记
+      navSt = m; updateNavHud();
+    } else if (m.type === 'status') {
+      if (m.nav) { pendingGoal = null; navSt = m.nav; updateNavHud(); }
+    }
+  };
+}
+wsConnect();
+// 心跳: 服务端 1.2s 收不到任何消息就判定连接僵死 → 强制停车并取消导航目标.
+// 只开本页(不发任何按键)时也必须保活, 否则导航会被安全逻辑反复掐掉
+setInterval(() => wsSend({type: 'beat'}), 300);
+
+function resize() { cv.width = innerWidth; cv.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+function fitCamera() {
+  const n = PTS.length / 6;
+  let sx=0, sy=0, sz=0;
+  let minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9,minZ=1e9,maxZ=-1e9;
+  for (let i = 0; i < n; i++) {
+    const x=PTS[i*6], y=PTS[i*6+1], z=PTS[i*6+2];
+    sx+=x; sy+=y; sz+=z;
+    if(x<minX)minX=x; if(x>maxX)maxX=x;
+    if(y<minY)minY=y; if(y>maxY)maxY=y;
+    if(z<minZ)minZ=z; if(z>maxZ)maxZ=z;
+  }
+  target = [sx/n, sy/n, (minZ+maxZ)/2];
+  const r = Math.max(maxX-minX, maxY-minY, (maxZ-minZ)*1.5, 1.0);
+  camDist = Math.max(2.5, r * 1.35);
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  if (!PTS) return;
+  if (autoSpin && !dragging) camYaw += 0.004;
+  const W = cv.width, H = cv.height, n = PTS.length / 6;
+  ctx.fillStyle = '#0b0d10';
+  ctx.fillRect(0, 0, W, H);
+  // 相机位置(球坐标绕 target)
+  const ex = target[0] + camDist * Math.cos(camPitch) * Math.sin(camYaw);
+  const ey = target[1] + camDist * Math.cos(camPitch) * Math.cos(camYaw);
+  const ez = target[2] + camDist * Math.sin(camPitch);
+  // 基向量: f=视线, r=f×z上, u=r×f
+  let fx = target[0]-ex, fy = target[1]-ey, fz = target[2]-ez;
+  const fl = Math.hypot(fx, fy, fz); fx/=fl; fy/=fl; fz/=fl;
+  let rx = fy, ry = -fx, rz = 0;
+  const rl = Math.hypot(rx, ry) || 1; rx/=rl; ry/=rl;
+  const ux = ry*fz - rz*fy, uy = rz*fx - rx*fz, uz = rx*fy - ry*fx;
+  const f = H * 1.1;
+  camBasis = {ex, ey, ez, fx, fy, fz, rx, ry, rz, ux, uy, uz, f};
+  const pts2 = [];
+  for (let i = 0; i < n; i++) {
+    const o = i*6;
+    const px = PTS[o]-ex, py = PTS[o+1]-ey, pz = PTS[o+2]-ez;
+    const zc = px*fx + py*fy + pz*fz;
+    if (zc < 0.15) continue;
+    const xc = px*rx + py*ry + pz*rz;
+    const yc = px*ux + py*uy + pz*uz;
+    pts2.push([W/2 + f*xc/zc, H/2 - f*yc/zc, zc, PTS[o+3], PTS[o+4], PTS[o+5]]);
+  }
+  pts2.sort((a, b) => b[2] - a[2]);    // 画家算法: 远→近
+  const fogK = camDist * 1.8;
+  if (renderMode === 'splat') {
+    // 高斯溅射: 颜色量化分桶 → Path2D 批量, 每桶两层(软晕+核心)近似高斯剖面
+    const buckets = new Map();
+    for (const p of pts2) {
+      const g = Math.max(0.68, 1 - p[2]/(camDist*2.4));
+      const key = ((p[3]*g)&0xE0) << 16 | ((p[4]*g)&0xE0) << 8 | ((p[5]*g)&0xE0);
+      let b = buckets.get(key);
+      if (!b) { b = { r:(key>>16)&0xE0, g:(key>>8)&0xE0, b:key&0xE0,
+                      halo: new Path2D(), core: new Path2D() }; buckets.set(key, b); }
+      const s = Math.max(2.2, Math.min(9, 36/p[2]));
+      b.halo.moveTo(p[0]+s, p[1]);      b.halo.arc(p[0], p[1], s, 0, 6.2832);
+      b.core.moveTo(p[0]+s*0.42, p[1]); b.core.arc(p[0], p[1], s*0.42, 0, 6.2832);
+    }
+    for (const b of buckets.values()) {
+      const rgb = 'rgb(' + b.r + ',' + b.g + ',' + b.b + ')';
+      ctx.globalAlpha = 0.22; ctx.fillStyle = rgb; ctx.fill(b.halo);
+      ctx.globalAlpha = 0.95; ctx.fillStyle = rgb; ctx.fill(b.core);
+    }
+    ctx.globalAlpha = 1;
+  } else {
+    for (const p of pts2) {
+      const s = Math.max(1.5, Math.min(5, 30/p[2]));
+      const g = Math.max(0.68, 1 - p[2]/(camDist*2.4));
+      ctx.fillStyle = 'rgb(' + Math.min(255, p[3]*g|0) + ',' + Math.min(255, p[4]*g|0) + ',' + Math.min(255, p[5]*g|0) + ')';
+      ctx.fillRect(p[0], p[1], s, s);
+    }
+  }
+  // ---- 标记层: 画在点云之后 = 永远可见 ----
+  const proj = (wx, wy, wz) => {
+    const px = wx - ex, py = wy - ey, pz = wz - ez;
+    const zc = px*fx + py*fy + pz*fz;
+    if (zc < 0.15) return null;
+    return [W/2 + f*(px*rx + py*ry + pz*rz)/zc,
+            H/2 - f*(px*ux + py*uy + pz*uz)/zc, zc];
+  };
+  // 车位: 橙点 + 朝向线 (与控制页平面图同色)
+  if (robotPose) {
+    const p0 = proj(robotPose.x, robotPose.y, 0.12);
+    const p1 = proj(robotPose.x + 0.35*Math.cos(robotPose.yaw),
+                    robotPose.y + 0.35*Math.sin(robotPose.yaw), 0.12);
+    if (p0 && p1) {
+      const s = Math.max(2, 26/p0[2]);
+      ctx.strokeStyle = '#fab387'; ctx.lineWidth = Math.max(1.5, s*0.3);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      ctx.fillStyle = '#fab387';
+      ctx.beginPath(); ctx.arc(p0[0], p0[1], s, 0, 6.2832); ctx.fill();
+    }
+  }
+  // 导航目标: 黄色光柱 (刚点下的幽灵标记半透明, 服务端确认后变实)
+  const g = pendingGoal || (navSt && navSt.goal);
+  if (g) {
+    const p0 = proj(g[0], g[1], 0.02);
+    const p1 = proj(g[0], g[1], 0.9);
+    if (p0 && p1) {
+      const s = Math.max(2.5, 30/p0[2]);
+      ctx.strokeStyle = pendingGoal ? 'rgba(249,226,175,.5)' : '#f9e2af';
+      ctx.lineWidth = Math.max(1.5, s*0.3);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      ctx.beginPath(); ctx.arc(p0[0], p0[1], s, 0, 6.2832); ctx.stroke();
+    }
+  }
+  document.getElementById('stat').textContent =
+    n.toLocaleString() + ' 点 · 距离 ' + camDist.toFixed(1) + 'm' +
+    (autoSpin ? ' · 自动旋转中(拖动即停)' : '');
+}
+
+cv.onmousedown = e => { dragging = true; autoSpin = false; lastX = e.clientX; lastY = e.clientY; cv.classList.add('drag'); };
+addEventListener('mouseup', () => { dragging = false; cv.classList.remove('drag'); });
+addEventListener('mousemove', e => {
+  if (!dragging) return;
+  camYaw += (e.clientX - lastX) * 0.008;
+  camPitch = Math.max(0.0, Math.min(1.35, camPitch + (e.clientY - lastY) * 0.006));
+  lastX = e.clientX; lastY = e.clientY;
+});
+cv.onwheel = e => { e.preventDefault();
+  camDist = Math.max(0.6, Math.min(30, camDist * (e.deltaY > 0 ? 1.12 : 0.89))); };
+cv.ontouchstart = e => { autoSpin = false;
+  if (e.touches.length === 1) { dragging = true; lastX = e.touches[0].clientX; lastY = e.touches[0].clientY; }
+  else if (e.touches.length === 2) { dragging = false;
+    pinch0 = Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY); }
+};
+cv.ontouchmove = e => { e.preventDefault();
+  if (e.touches.length === 1 && dragging) {
+    camYaw += (e.touches[0].clientX - lastX) * 0.008;
+    camPitch = Math.max(0.0, Math.min(1.35, camPitch + (e.touches[0].clientY - lastY) * 0.006));
+    lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+  } else if (e.touches.length === 2) {
+    const dNow = Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY);
+    camDist = Math.max(0.6, Math.min(30, camDist * pinch0 / dNow));
+    pinch0 = dNow;
+  }
+};
+cv.ontouchend = () => { dragging = false; };
+
+// ---- 点击(非拖动) → 拾取 → 发导航目标 ----
+// 判据: 按下到抬起位移 <6px 且 <500ms — 拖动旋转/双指缩放不会误触发
+let dnX = 0, dnY = 0, dnT = 0;
+cv.addEventListener('mousedown', e => { dnX = e.clientX; dnY = e.clientY; dnT = Date.now(); });
+addEventListener('mouseup', e => {
+  if (dnT && Date.now() - dnT < 500 && Math.hypot(e.clientX - dnX, e.clientY - dnY) < 6)
+    clickGoal(e.clientX, e.clientY);
+  dnT = 0;
+});
+cv.addEventListener('touchstart', e => {
+  if (e.touches.length === 1) { dnX = e.touches[0].clientX; dnY = e.touches[0].clientY; dnT = Date.now(); }
+  else dnT = 0;
+}, {passive: true});
+cv.addEventListener('touchend', e => {
+  if (dnT && Date.now() - dnT < 500) {
+    const t = e.changedTouches[0];
+    if (t && Math.hypot(t.clientX - dnX, t.clientY - dnY) < 6) clickGoal(t.clientX, t.clientY);
+  }
+  dnT = 0;
+}, {passive: true});
+
+// 屏幕点 → 世界坐标: 先在点云里找射线附近的实点(限低矮处, 防点天花板),
+// 没有才退化为视线与地面 z=0 的交点
+function pickGoal(mx, my) {
+  const B = camBasis;
+  if (!B) return null;
+  // 与 frame() 投影互逆: 屏幕像素 → 相机系方向 (取 zc=1 平面)
+  const xc = (mx - cv.width/2) / B.f, yc = (cv.height/2 - my) / B.f;
+  let dx = xc*B.rx + yc*B.ux + B.fx;
+  let dy = xc*B.ry + yc*B.uy + B.fy;
+  let dz = xc*B.rz + yc*B.uz + B.fz;
+  const dl = Math.hypot(dx, dy, dz) || 1; dx/=dl; dy/=dl; dz/=dl;
+  let best = -1, bestD = 1e9;
+  const n = PTS.length / 6;
+  for (let i = 0; i < n; i++) {
+    if (PTS[i*6+2] > 0.6) continue;                 // 只挑机器人高度以下的点
+    const vx = PTS[i*6]-B.ex, vy = PTS[i*6+1]-B.ey, vz = PTS[i*6+2]-B.ez;
+    const t = vx*dx + vy*dy + vz*dz;                // 沿射线投影长度
+    if (t < 0.2) continue;
+    const qx = vx - t*dx, qy = vy - t*dy, qz = vz - t*dz;
+    const d = qx*qx + qy*qy + qz*qz;                // 到射线距离²
+    const th = Math.max(0.05, 0.05 * t);            // 5% 距离容差, 越远越宽容
+    if (d < th*th && d < bestD) { bestD = d; best = i; }
+  }
+  if (best >= 0) return [PTS[best*6], PTS[best*6+1]];
+  if (Math.abs(dz) > 1e-6) {
+    const t0 = -B.ez / dz;
+    if (t0 > 0.2 && t0 < 60) return [B.ex + t0*dx, B.ey + t0*dy];
+  }
+  return null;
+}
+
+function clickGoal(mx, my) {
+  if (!PTS) return;
+  if (!wsUp) { navSt = {msg: '✗ 未连上车 — 刷新页面稍候再点'}; updateNavHud(); return; }
+  const g = pickGoal(mx, my);
+  if (!g) return;
+  pendingGoal = [+g[0].toFixed(2), +g[1].toFixed(2)];
+  wsSend({type: 'nav_goal', cmd: 'goto', x: pendingGoal[0], y: pendingGoal[1]});
+  navSt = {msg: `⏳ 目标 (${pendingGoal[0]}, ${pendingGoal[1]}) 发送中…`};
+  updateNavHud();
+}
+
+// 渲染模式切换: 标准(硬点) / 溅射(软斑高斯观感); 按钮 + S 键
+let renderMode = 'std';
+const modebtn = document.getElementById('modebtn');
+function toggleMode() {
+  renderMode = renderMode === 'std' ? 'splat' : 'std';
+  modebtn.textContent = '🎨 渲染: ' + (renderMode === 'std' ? '标准' : '溅射');
+}
+modebtn.onclick = toggleMode;
+addEventListener('keydown', e => { if (e.key === 's' || e.key === 'S') toggleMode(); });
+
+fetch('/api/cloud?t=' + Date.now()).then(r => r.json()).then(d => {
+  if (d.error) throw new Error(d.error);
+  const bin = atob(d.data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  PTS = new Float32Array(bytes.buffer);
+  // 自动亮度增益+饱和度: rtabmap grid 采样混入大量暗/灰点, 按90%位亮度拉到210,
+  // 饱和度1.35x — 实拍色相保留, 观感不再发闷
+  {
+    const N = PTS.length/6, lums = new Float32Array(N);
+    for (let i = 0; i < N; i++)
+      lums[i] = 0.299*PTS[i*6+3] + 0.587*PTS[i*6+4] + 0.114*PTS[i*6+5];
+    const sorted = Array.from(lums).sort((a,b)=>a-b);
+    const p90 = Math.max(40, sorted[Math.floor(N*0.9)]);
+    const gain = Math.min(2.4, 210/p90);
+    for (let i = 0; i < N; i++) {
+      const o = i*6;
+      const m = (PTS[o+3]+PTS[o+4]+PTS[o+5])/3;
+      for (let c = 0; c < 3; c++) {
+        let v = (m + (PTS[o+3+c]-m)*1.35) * gain;   // 饱和度增强后乘增益
+        PTS[o+3+c] = v > 255 ? 255 : v;
+      }
+    }
+  }
+  // 抽稀护栏: 点数暴涨(11-16 export decimation 1 后 ≈×4)时等距抽稀,
+  // fillRect/溅射渲染上限 9 万点 — 超了浏览器拖帧, 画质损失肉眼难辨
+  const MAX_PTS = 90000;
+  if (PTS.length/6 > MAX_PTS) {
+    const step = Math.ceil(PTS.length/6 / MAX_PTS);
+    const out = new Float32Array(MAX_PTS*6); let k = 0;
+    for (let i = 0; i < PTS.length/6 && k < MAX_PTS; i += step) {
+      for (let j = 0; j < 6; j++) out[k*6+j] = PTS[i*6+j];
+      k++;
+    }
+    PTS = out.subarray(0, k*6);
+  }
+  fitCamera();
+  const src = d.source === 'live' ? '实时快照(建图中) — 结束建图后这里是完整地图' : '完整地图(建图结束)';
+  document.getElementById('stat').textContent =
+    (PTS.length/6).toLocaleString() + ' 点就绪 · ' + src;
+  frame();
+}).catch(err => {
+  document.getElementById('err').style.display = 'flex';
+  document.getElementById('err').innerHTML =
+    '点云还没生成 — 开始 3D 实景建图后等几秒刷新即可(实时)<br>' +
+    '结束建图后这里显示完整彩色地图<br><br><span style="font-size:12px;color:#8b949e">(' + err + ')</span>';
+});
+</script>
+</body>
+</html>
