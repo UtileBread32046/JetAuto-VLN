@@ -1,127 +1,120 @@
 <div align="center">
 
-# 🤖 JetAuto 全自主建图导航机器人
+# 🤖 JetAuto — Autonomous Mapping & Navigation Robot
 
-**JetAuto Autonomous Mapping & Navigation Robot**
+[![ROS2](https://img.shields.io/badge/ROS2-Humble-22314E?logo=ros&logoColor=white)](https://docs.ros.org/en/humble/)
+[![Platform](https://img.shields.io/badge/Jetson_Orin_Nano-4GB-76B900?logo=nvidia&logoColor=white)](https://www.nvidia.com/en-us/autonomous-machines-robotics/embedded-systems/jetson-orin/)
+[![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Version](https://img.shields.io/badge/Version-v1.0-success)](https://github.com/UtileBread32046/JetAuto-VLN/releases/tag/v1.0)
+[![Depth Cam](https://img.shields.io/badge/Depth_Cam-AstraProPlus-FF6F00)](https://www.orbbec.com/)
 
-![ROS2](https://img.shields.io/badge/ROS2-Humble-22314E?logo=ros&logoColor=white)
-![Platform](https://img.shields.io/badge/Jetson_Orin_Nano-4GB-76B900?logo=nvidia&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
-![Status](https://img.shields.io/badge/Version-v1.0-success)
-![Camera](https://img.shields.io/badge/3D_深度相机-AstraProPlus-FF6F00)
+**Fully autonomous frontier-exploration mapping, persistent spatial memory, click-to-navigate,
+and real-time 3D point cloud — all driven from a zero-install web console.**
 
-**🇨🇳 基于 Jetson Orin Nano 的全自主探索建图 + 记忆导航机器人。网页前端一键控制，frontier 算法自主探索建图，足迹记忆持久化，点图导航，3D 深度相机实时点云。**
-<br>
-**🇬🇧 A fully autonomous mapping & navigation robot on Jetson Orin Nano. Web-based console, frontier-exploration SLAM, persistent spatial memory, click-to-navigate, and real-time 3D point cloud from a depth camera.**
+**English** | **[简体中文](README.zh-CN.md)**
+
+<img src="docs/photos/v_front.jpg" width="420" alt="JetAuto front view"/>
 
 </div>
 
 ---
 
-## 📸 实拍 Real Photos
+## ✨ Core Features
 
-<div align="center">
-<table>
-<tr>
-<td align="center"><img src="docs/photos/v_front.jpg" width="280"/><br><sub>整车正面 Front View</sub></td>
-<td align="center"><img src="docs/photos/v_top.jpg" width="280"/><br><sub>顶部传感器 Top Sensors</sub></td>
-<td align="center"><img src="docs/photos/v_side.jpg" width="280"/><br><sub>侧面 Side View</sub></td>
-</tr>
-</table>
-</div>
+### 🖥️ Web Console
+Zero-install browser console over WebSocket: keyboard teleop, 2D/3D mapping toggles,
+click-to-navigate on the live map, a self-healing service panel, and real-time battery & pose telemetry.
 
----
+### 🗺️ Autonomous Mapping + Memory Navigation
+`slam_toolbox` frontier exploration: frontier clusters are scored, nav2 plans an obstacle-aware
+path to each, and every visited cell is stamped into a **world-coordinate footprint memory** that
+survives restarts. When exploration finishes, the robot drives back to its origin and saves the map
+automatically. Hardened for a real lab: glass-ghost LiDAR filtering, connectivity-based frontier
+pruning, trap-escape maneuvers, and battery guards.
 
-## ✨ 核心功能 Core Features
-
-### 🖥️ 网页前端控制台 Web Console
-**🇨🇳** 浏览器打开即用（零客户端安装）：WebSocket 键盘遥控、2D/3D 建图开关、点图导航、服务面板自愈、实时电量/位姿回传。
-**🇬🇧** Zero-install browser console: WebSocket teleop, 2D/3D mapping toggles, click-to-navigate, self-healing service panel, live battery & pose telemetry.
-
-### 🗺️ 自主建图 + 记忆导航 Autonomous Mapping & Memory Navigation
-**🇨🇳** slam_toolbox frontier 自主探索：边界聚簇评分 → nav2 避障前往 → 足迹记忆（世界坐标网格，跨会话持久化）→ 探索完成自动返回原点存图。配套玻璃鬼影滤波、连通域边界过滤、围困脱困、电量护栏。
-**🇬🇧** slam_toolbox frontier exploration: frontier clustering → nav2 planning → persistent footprint memory (world-grid, survives restarts) → auto return-to-origin & map saving. Includes glass-ghost filtering, connectivity-based frontier pruning, trap-escape maneuvers, and battery guards.
-
-### 🧊 3D 深度相机点云 3D Depth Point Cloud
-**🇨🇳** AstraProPlus 深度相机 RTAB-VSLAM 三维建图，实时点云 3D 查看器（浏览器零依赖渲染），相机信息打戳同步。
-**🇬🇧** RTAB-VSLAM 3D mapping with AstraProPlus depth camera, real-time zero-dependency browser point-cloud viewer, and timestamp-synchronized camera info.
+### 🧊 3D Depth Point Cloud
+RTAB-VSLAM 3D mapping with an Orbbec AstraProPlus depth camera and a real-time,
+zero-dependency browser point-cloud viewer.
 
 ---
 
-## 🏗️ 项目结构 Project Structure
+## 🏆 What's in v1.0
+
+- ✅ **Web console** — teleop / 2D·3D mapping / click-to-navigate / self-healing services / live telemetry
+- ✅ **Autonomous mapping + memory navigation** — frontier explorer + persistent footprint memory + auto return-to-origin
+- ✅ **3D depth point cloud** — RTAB-VSLAM + browser viewer
+- ✅ **Glass-ghost LiDAR filtering** — range capped at 4 m; fixes phantom walls that broke mapping and split localization
+- ✅ **Map stabilizer** — fixed-size intermediate map; eliminates nav2 costmap-resize segfaults
+- ✅ **Recovery-free navigation BT** — pure pipeline; zero controller crashes in exploration
+- ✅ **Trap-escape algorithm** — ABORT-storm detection + 180° spin-back-out + 0.5 m grid blacklist
+- ✅ **Reflective homing fallback** — scan-driven direct-control return when nav2 is unusable
+- ✅ **Triple watchdog** — odom / IMU / web / DDS / USB auto-healing
+
+---
+
+## 🏗️ Project Layout
 
 ```
-📦 JetAuto
-├── 🌐 web_control/        # 网页控制台 Web console (server.py + index.html + view3d)
-├── 🧠 diag_tools/         # 探索/定位/诊断工具集 Exploration & diagnosis toolkit
-│   ├── explorer2.py       #   frontier 自主探索器 (含脱困/电量护栏/回原点)
-│   ├── ekf_loc.py         #   EKF 定位 (扫描匹配 + 融合跟踪)
-│   ├── mcl_loc.py         #   蒙特卡洛全局定位 (21万假设全图搜索)
-│   ├── map_stabilizer.py  #   固定尺寸地图稳定器 (根治 costmap resize 崩溃)
-│   ├── escape_home.py     #   反射式回家兜底 (scan 避障直控)
+📦 JetAuto-VLN
+├── 🌐 web_control/       # Web console (server.py + index.html + 3D viewer)
+├── 🧠 diag_tools/        # Exploration, localization & diagnosis toolkit
+│   ├── explorer2.py      #   Frontier explorer (escape moves, battery guards, return-to-origin)
+│   ├── ekf_loc.py        #   EKF localization (scan matching + fused tracking)
+│   ├── mcl_loc.py        #   Monte-Carlo global localization (213k hypotheses)
+│   ├── map_stabilizer.py #   Fixed-size map stabilizer (kills costmap-resize segfaults)
+│   ├── escape_home.py    #   Reflective homing fallback (direct scan-driven control)
 │   └── ...
-├── 🚀 start_robot.sh      # 一键启动 (底盘/雷达/web/nav 全自动 + 子命令)
-├── 📦 ros2_ws/src/        # ROS2 工作空间源码 (driver/controller/peripherals/...)
-├── 🔧 third_party/src/    # 第三方驱动源码 Vendor drivers (sllidar/ Orbbec ...)
-├── 🗺️ maps/               # 栅格地图 + 空间记忆 OccupancyGrid maps + spatial memory
-├── 🖼️ docs/photos/        # 整车实拍 Real photos
-├── 🎬 share_arm_pc/       # 出厂动作组 Factory action groups
-├── 📚 vln_backbone/       # 视觉语言导航骨干 VLN backbone
-└── 📄 README_启动.md      # 启动手册 Boot manual (中文)
+├── 🚀 start_robot.sh     # One-shot boot (chassis + LiDAR + web + nav, sub-commands)
+├── 📦 ros2_ws/src/       # ROS2 workspace sources (driver / controller / peripherals / ...)
+├── 🔧 third_party/src/   # Vendor driver sources (sllidar, Orbbec, YDLidar-SDK)
+├── 🗺️ maps/              # OccupancyGrid maps + spatial memory
+├── 🖼️ docs/photos/       # Real photos
+├── 🎬 share_arm_pc/      # Factory action groups
+├── 📚 vln_backbone/      # Vision-Language-Navigation backbone
+└── 📄 docs/README_启动.md # Boot manual (中文)
 ```
 
 ---
 
-## ⚙️ 环境 Environment
+## ⚙️ Hardware & Environment
 
-| 组件 Component | 规格 Spec |
+| Component | Spec |
 |---|---|
-| 主板 Board | Jetson Orin Nano 4GB · Ubuntu 22.04 (Docker) |
-| 系统 System | ROS2 Humble · CycloneDDS · Python 3.10 |
-| 底盘 Chassis | JetAuto (mini STM32F407, FreeRTOS 电机 PID) |
-| 雷达 LiDAR | RPLIDAR A1 (量程滤波 4m, 抗玻璃鬼影) |
-| 深度相机 Depth Cam | Orbbec AstraProPlus (UVC) |
-| 电池 Battery | 11.1V 6000mAh LiPo |
-| 交互 Interaction | 网页 WebSocket 控制台 (端口 8090) |
+| Board | Jetson Orin Nano 4GB · Ubuntu 22.04 (Docker) |
+| System | ROS2 Humble · CycloneDDS · Python 3.10 |
+| Chassis | JetAuto (mini STM32F407, FreeRTOS motor PID) |
+| LiDAR | RPLIDAR A1 (range-filtered to 4 m, glass-ghost proof) |
+| Depth Camera | Orbbec AstraProPlus (UVC) |
+| Battery | 11.1 V 6000 mAh LiPo |
+| Interface | Web WebSocket console (port 8090) |
 
 ---
 
-## 🚀 快速开始 Quick Start
+## 🚀 Quick Start
 
 ```bash
-# 一键启动 (底盘+雷达+网页控制台) One-shot boot
+# One-shot boot (chassis + LiDAR + web console)
 bash start_robot.sh
 
-# 常用子命令 Sub-commands
-bash start_robot.sh nav        # 定位导航模式 (MCL自动定位) Localization mode
-bash start_robot.sh nav-stop   # 停导航
-bash start_robot.sh status     # 看服务状态
+# Sub-commands
+bash start_robot.sh nav        # Localization mode (auto MCL) + click-to-navigate
+bash start_robot.sh nav-stop   # Stop navigation
+bash start_robot.sh status     # Service status
 ```
 
-浏览器打开 `http://<机器人IP>:8090` → 键盘遥控 / 2D建图 / 3D建图 / 点图导航。
-Open `http://<robot-ip>:8090` in your browser → teleop / 2D map / 3D map / click-to-navigate.
+Open `http://<robot-ip>:8090` in a browser → teleop / 2D map / 3D map / click-to-navigate.
 
-**自主探索 Autonomous exploration:**
+**Autonomous exploration:**
 ```bash
-bash diag_tools/explore_run.sh   # 全流程: 建图→探索→自动回原点→存图
+bash diag_tools/explore_run.sh   # Full pipeline: map → explore → return to origin → save
 ```
 
 ---
 
-## 🏆 v1.0 版本成果 What's in v1.0
+<div align="center">
 
-- ✅ **网页前端控制台** — 键盘遥控 / 建图 / 点图导航 / 服务自愈面板 / 实时遥测
-- ✅ **自主建图 + 记忆导航** — frontier 探索器 + 世界坐标足迹记忆（跨会话持久）+ 自动回原点存图
-- ✅ **3D 深度相机点云** — RTAB-VSLAM 实时三维建图 + 浏览器零依赖点云查看器
-- ✅ **玻璃鬼影滤波** — 雷达量程收紧 4m，根治穿透玻璃假墙导致的建图崩坏与定位分裂
-- ✅ **地图稳定器** — 固定尺寸中间图，根治 nav2 costmap 动态 resize 段错误
-- ✅ **纯流水线导航 BT** — 移除恢复循环，探索场景零崩溃
-- ✅ **围困脱困算法** — ABORT 风暴识别 + 转 180° 倒车脱困 + 0.5m 网格黑名单
-- ✅ **反射式回家兜底** — nav2 失效时 scan 直控返航
-- ✅ **三合一健康看护** — odom/imu/web/DDS/USB 自动自愈
+**English** | **[简体中文](README.zh-CN.md)**
 
----
+*For educational & experimental use only.*
 
-## 📄 许可 License
-
-教学与实验用途，仅供学习交流。For educational & experimental use only.
+</div>
