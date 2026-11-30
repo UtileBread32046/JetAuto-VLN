@@ -1,15 +1,16 @@
 <div align="center">
 
-# 🤖 JetAuto — Autonomous Mapping & Navigation Robot
+# 🤖 JetAuto-VLN — Vision-Language Navigation Robot
 
 [![ROS2](https://img.shields.io/badge/ROS2-Humble-22314E?logo=ros&logoColor=white)](https://docs.ros.org/en/humble/)
 [![Platform](https://img.shields.io/badge/Jetson_Orin_Nano-4GB-76B900?logo=nvidia&logoColor=white)](https://www.nvidia.com/en-us/autonomous-machines-robotics/embedded-systems/jetson-orin/)
 [![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/Version-v1.0-success)](https://github.com/UtileBread32046/JetAuto-VLN/releases/tag/v1.0)
+[![Version](https://img.shields.io/badge/Milestone-Geometric_Backbone_v1.0-success)](https://github.com/UtileBread32046/JetAuto-VLN/releases/tag/v1.0)
 [![Depth Cam](https://img.shields.io/badge/Depth_Cam-AstraProPlus-FF6F00)](https://www.orbbec.com/)
 
-**Fully autonomous frontier-exploration mapping, persistent spatial memory, click-to-navigate,
-and real-time 3D point cloud — all driven from a zero-install web console.**
+**Goal: give the robot a natural-language instruction like *"find the sofa"* and let it
+autonomously explore, understand, and navigate to the target — a Vision-Language-Navigation
+system on a Jetson Orin Nano.**
 
 **English** | **[简体中文](README.zh-CN.md)**
 
@@ -19,7 +20,27 @@ and real-time 3D point cloud — all driven from a zero-install web console.**
 
 ---
 
-## ✨ Core Features
+## 🗺️ Roadmap
+
+```
+VLN System Architecture v3
+│
+├── ✅ v1.0 Geometric Backbone (THIS RELEASE)
+│      LiDAR SLAM mapping → EKF/MCL localization → Nav2 navigation
+│      + autonomous frontier exploration with persistent memory
+│      + web console & 3D depth point cloud
+│
+├── 🔜 Decision Layer (next milestone)
+│      Semantic frontier selection · VLM cloud invocation · topological memory
+│      "find the sofa" → understand → explore → recognize → arrive
+│
+└── 🔜 Integration
+        Language instruction parsing → semantic goal anchoring → VLN end-to-end
+```
+
+---
+
+## ✨ v1.0 — Geometric Backbone (shipped)
 
 ### 🖥️ Web Console
 Zero-install browser console over WebSocket: keyboard teleop, 2D/3D mapping toggles,
@@ -36,19 +57,17 @@ pruning, trap-escape maneuvers, and battery guards.
 RTAB-VSLAM 3D mapping with an Orbbec AstraProPlus depth camera and a real-time,
 zero-dependency browser point-cloud viewer.
 
----
+<details>
+<summary><b>📦 v1.0 full changelog (battle-tested fixes)</b></summary>
 
-## 🏆 What's in v1.0
-
-- ✅ **Web console** — teleop / 2D·3D mapping / click-to-navigate / self-healing services / live telemetry
-- ✅ **Autonomous mapping + memory navigation** — frontier explorer + persistent footprint memory + auto return-to-origin
-- ✅ **3D depth point cloud** — RTAB-VSLAM + browser viewer
 - ✅ **Glass-ghost LiDAR filtering** — range capped at 4 m; fixes phantom walls that broke mapping and split localization
 - ✅ **Map stabilizer** — fixed-size intermediate map; eliminates nav2 costmap-resize segfaults
 - ✅ **Recovery-free navigation BT** — pure pipeline; zero controller crashes in exploration
 - ✅ **Trap-escape algorithm** — ABORT-storm detection + 180° spin-back-out + 0.5 m grid blacklist
 - ✅ **Reflective homing fallback** — scan-driven direct-control return when nav2 is unusable
 - ✅ **Triple watchdog** — odom / IMU / web / DDS / USB auto-healing
+
+</details>
 
 ---
 
@@ -69,8 +88,8 @@ zero-dependency browser point-cloud viewer.
 ├── 🔧 third_party/src/   # Vendor driver sources (sllidar, Orbbec, YDLidar-SDK)
 ├── 🗺️ maps/              # OccupancyGrid maps + spatial memory
 ├── 🖼️ docs/photos/       # Real photos
+├── 📚 vln_backbone/      # VLN geometric-backbone plans, reports & evidence
 ├── 🎬 share_arm_pc/      # Factory action groups
-├── 📚 vln_backbone/      # Vision-Language-Navigation backbone
 └── 📄 docs/README_启动.md # Boot manual (中文)
 ```
 
