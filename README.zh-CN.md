@@ -12,8 +12,6 @@
 
 **[English](README.md)** | **简体中文**
 
-<img src="docs/photos/v_front.jpg" width="420" alt="JetAuto 正面实拍"/>
-
 </div>
 
 ---

@@ -14,8 +14,6 @@ system on a Jetson Orin Nano.**
 
 **English** | **[简体中文](README.zh-CN.md)**
 
-<img src="docs/photos/v_front.jpg" width="420" alt="JetAuto front view"/>
-
 </div>
 
 ---
