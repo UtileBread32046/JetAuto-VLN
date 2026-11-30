@@ -22,7 +22,7 @@ system on a Jetson Orin Nano.**
 
 <div align="center">
 
-### 整车 Vehicle
+### Vehicle
 
 <table>
 <tr>
