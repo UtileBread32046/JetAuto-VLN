@@ -18,6 +18,36 @@
 
 ---
 
+## 📸 整车实拍
+
+<div align="center">
+
+### 整车 Vehicle
+
+<table>
+<tr>
+<td align="center"><img src="docs/photos/v_front.jpg" width="270"/><br><sub>正面</sub></td>
+<td align="center"><img src="docs/photos/v_back.jpg" width="270"/><br><sub>背面</sub></td>
+<td align="center"><img src="docs/photos/v_side.jpg" width="270"/><br><sub>侧面</sub></td>
+<td align="center"><img src="docs/photos/v_top.jpg" width="270"/><br><sub>顶部 (A1 雷达 + AstraProPlus)</sub></td>
+</tr>
+</table>
+
+### 平台细节 Platform Details
+
+<table>
+<tr>
+<td align="center"><img src="docs/photos/p_front.jpg" width="270"/><br><sub>正面</sub></td>
+<td align="center"><img src="docs/photos/p_side.jpg" width="270"/><br><sub>侧面</sub></td>
+<td align="center"><img src="docs/photos/p_back.jpg" width="270"/><br><sub>背面</sub></td>
+<td align="center"><img src="docs/photos/p_top.jpg" width="270"/><br><sub>顶部</sub></td>
+</tr>
+</table>
+
+</div>
+
+---
+
 ## 🗺️ 路线图
 
 ```
