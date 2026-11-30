@@ -33,17 +33,6 @@ system on a Jetson Orin Nano.**
 </tr>
 </table>
 
-### 平台细节 Platform Details
-
-<table>
-<tr>
-<td align="center"><img src="docs/photos/p_front.jpg" width="270"/><br><sub>Front</sub></td>
-<td align="center"><img src="docs/photos/p_side.jpg" width="270"/><br><sub>Side</sub></td>
-<td align="center"><img src="docs/photos/p_back.jpg" width="270"/><br><sub>Back</sub></td>
-<td align="center"><img src="docs/photos/p_top.jpg" width="270"/><br><sub>Top</sub></td>
-</tr>
-</table>
-
 </div>
 
 ---
