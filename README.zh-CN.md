@@ -1,58 +1,152 @@
-# JetAuto-VLN
+<div align="center">
 
-**版本 1.5 · 运行鲁棒性与文档架构整合版**
+# 🤖 JetAuto-VLN — 视觉语言导航机器人
 
-JetAuto-VLN 是运行在 JetAuto 小车上的 ROS 2 Humble 视觉语言导航项目，集成麦克纳姆底盘、激光雷达、RGB-D 相机、建图、导航、语义地标、局域网视觉语言模型和网页控制台。
+[![ROS2](https://img.shields.io/badge/ROS2-Humble-22314E?logo=ros&logoColor=white)](https://docs.ros.org/en/humble/)
+[![Platform](https://img.shields.io/badge/Jetson_Orin_Nano-4GB-76B900?logo=nvidia&logoColor=white)](https://www.nvidia.com/en-us/autonomous-machines-robotics/embedded-systems/jetson-orin/)
+[![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Version](https://img.shields.io/badge/版本-v1.5-success)](https://github.com/UtileBread32046/JetAuto-VLN/releases/tag/v1.5)
+[![Depth Cam](https://img.shields.io/badge/深度相机-AstraProPlus-FF6F00)](https://www.orbbec.com/)
 
-## 相比 v1.0 的主要变化
+**目标：给机器人一句自然语言指令（"去找沙发"），让它自主探索、语义理解、导航到目标——跑在 Jetson Orin Nano 上的视觉语言导航系统。**
 
-v1.0 交付了几何骨干。v1.5 重点解决运行链的可恢复性、可检查性和后续扩展安全性。
+**[English](README.md)** | **简体中文**
 
-- 统一使用 CycloneDDS
-- 强制 `/dev/rrc` 只有一个串口所有者
-- 强制最终速度只经过 `controller/cmd_vel_mux`
-- 对已损坏的电机 ID 1 进行软件隔离
-- 加固串口接收、写锁、退出流程和硬件异常隔离
-- 重构舵机控制器 timer、action 取消、时间戳和非法目标处理
-- 增加带锁、冷却时间和有界探针的单一 supervisor
-- 使用真实数据流检查底盘、雷达、相机和网页健康状态
-- 从当前文档中移除 Discovery Server 和并发 watchdog 旧架构
-- 增加面向人和 AI agent 的完整项目导航手册
-- 重写中英文项目文档和运行说明
+</div>
 
-## 快速启动
+---
 
-```bash
-~/start_robot.sh full
-~/start_robot.sh status
+## 📸 整车实拍
+
+<div align="center">
+
+### 整车 Vehicle
+
+<table>
+<tr>
+<td align="center"><img src="docs/photos/v_front.jpg" width="270"/><br><sub>正面</sub></td>
+<td align="center"><img src="docs/photos/v_back.jpg" width="270"/><br><sub>背面</sub></td>
+<td align="center"><img src="docs/photos/v_side.jpg" width="270"/><br><sub>侧面</sub></td>
+<td align="center"><img src="docs/photos/v_top.jpg" width="270"/><br><sub>顶部 (A1 雷达 + AstraProPlus)</sub></td>
+</tr>
+</table>
+
+</div>
+
+---
+
+## 🗺️ 路线图
+
+```
+VLN 系统总体架构 v3
+│
+├── ✅ v1.0 几何骨干（本里程碑，已交付）
+│      LiDAR SLAM 建图 → EKF/MCL 定位 → Nav2 导航
+│      + frontier 自主探索 + 足迹记忆持久化
+│      + 网页控制台 + 3D 深度点云
+│
+├── 🔜 决策层（下一里程碑）
+│      语义边界选择 · VLM 云端调用 · 拓扑记忆
+│      "找沙发" → 理解 → 探索 → 识别 → 到达
+│
+└── 🔜 集成
+        语言指令解析 → 语义目标锚定 → VLN 端到端
 ```
 
-网页控制台监听 8090 端口。启动和恢复命令见 [`README_启动.md`](./README_启动.md)。
+---
 
-## 当前架构规则
+## ✨ v1.0 — 几何骨干（已交付）
 
-- 只有 `ros_robot_controller` 可以持有 `/dev/rrc`。
-- 只有 `controller/cmd_vel_mux` 可以发布最终 `/cmd_vel`。
-- 建图和导航不能同时运行，因为两者都可能发布 `map -> odom`。
-- 电机 ID 1 在更换硬件并完成底盘重新标定前始终保持零速。
-- 进程存在不能单独证明模块健康，必须检查真实 ROS 消息或网页健康接口。
-- 旧 FastDDS Discovery Server 环境变量和旧 watchdog 脚本不属于当前支持的运行方式。
+### 🖥️ 网页前端控制台
+浏览器打开即用（零客户端安装），WebSocket 通信：键盘遥控、2D/3D 建图开关、地图上点图导航、服务面板自动自愈、电量与位姿实时回传。
 
-## 文档导航
+### 🗺️ 自主建图 + 记忆导航
+`slam_toolbox` frontier 自主探索：边界簇聚评分 → nav2 规划避障前往 → 车走过的每个格子记入**世界坐标足迹记忆**（重启不丢）。探索完成后自动返回原点并存图。针对真实实验室环境加固：玻璃鬼影滤波、连通域边界剪枝、围困脱困动作、电量护栏。
 
-- [`README_启动.md`](./README_启动.md) — 当前启动和恢复入口
-- [`README.md`](./README.md) — 英文项目概览
-- [`AGENTS.md`](./AGENTS.md) — AI agent 和自动化规则
-- [`PROJECT_GUIDE.md`](./PROJECT_GUIDE.md) — 完整项目地图和交接说明
-- [`DEPENDENCY_MAP.md`](./DEPENDENCY_MAP.md) — 数据流和资源所有者
-- [`vln_backbone/NOTES.md`](./vln_backbone/NOTES.md) — ROS 环境和诊断探针
-- [`vln_semantic/WORKFLOW.md`](./vln_semantic/WORKFLOW.md) — 语义 VLN 工作流
-- [`DOCUMENT_AUDIT.md`](./DOCUMENT_AUDIT.md) — 文档审计和复测记录
+### 🧊 3D 深度相机点云
+Orbbec AstraProPlus 深度相机 + RTAB-VSLAM 三维建图，浏览器零依赖实时点云查看器。
 
-## 验证状态
+<details>
+<summary><b>📦 v1.0 完整实战修复清单</b></summary>
 
-当前基础运行链已验证底盘、IMU、雷达、相机数据流、网页健康接口、supervisor 单实例行为和电机 ID 1 隔离。轮子着地后的导航、更换电机后的重新标定、长时间 USB 稳定性和模型完全离线恢复仍需现场验证。
+- ✅ **玻璃鬼影滤波** — 雷达量程收紧 4m，根治穿透玻璃假墙导致的建图崩坏与定位分裂
+- ✅ **地图稳定器** — 固定尺寸中间图，根治 nav2 costmap 动态 resize 段错误
+- ✅ **纯流水线导航 BT** — 移除恢复循环，探索场景零控制器崩溃
+- ✅ **围困脱困算法** — ABORT 风暴识别 + 转 180° 倒车脱困 + 0.5m 网格黑名单
+- ✅ **反射式回家兜底** — nav2 失效时 scan 直控返航
+- ✅ **三合一健康看护** — odom / IMU / web / DDS / USB 自动自愈
 
-## 许可证和第三方代码
+</details>
 
-仓库同时包含项目代码和第三方 ROS 包。重新分发前请检查各第三方包目录中的许可证文件。
+---
+
+## 🔧 v1.5 运行加固
+
+v1.0 几何骨干仍然是项目基线。v1.5 增加单一串口所有者、单一最终速度出口、电机 ID 1 隔离、驱动退出保护，以及相机、雷达、底盘和网页的真实健康检查。
+
+## 🏗️ 项目结构
+
+```
+📦 JetAuto-VLN
+├── 🌐 web_control/       # 网页控制台 (server.py + index.html + 3D 查看器)
+├── 🧠 diag_tools/        # 探索、定位与诊断工具集
+│   ├── explorer2.py      #   frontier 自主探索器 (脱困/电量护栏/自动回原点)
+│   ├── ekf_loc.py        #   EKF 定位 (扫描匹配 + 融合跟踪)
+│   ├── mcl_loc.py        #   蒙特卡洛全局定位 (21 万假设全图搜索)
+│   ├── map_stabilizer.py #   固定尺寸地图稳定器 (根治 costmap resize 段错误)
+│   ├── escape_home.py    #   反射式回家兜底 (scan 直控)
+│   └── ...
+├── 🚀 start_robot.sh     # 一键启动 (底盘/雷达/网页/导航, 支持子命令)
+├── 📦 ros2_ws/src/       # ROS2 工作空间源码 (driver / controller / peripherals / ...)
+├── 🔧 third_party/src/   # 第三方驱动源码 (sllidar, Orbbec, YDLidar-SDK)
+├── 🗺️ maps/              # 栅格地图 + 空间记忆
+├── 🖼️ docs/photos/       # 整车实拍
+├── 📚 vln_backbone/      # VLN 几何骨干计划书/报告/证据
+├── 🎬 share_arm_pc/      # 出厂动作组
+└── 📄 README_启动.md     # 启动手册
+```
+
+---
+
+## ⚙️ 硬件与环境
+
+| 组件 | 规格 |
+|---|---|
+| 主板 | Jetson Orin Nano 4GB · Ubuntu 22.04 (Docker) |
+| 系统 | ROS2 Humble · CycloneDDS · Python 3.10 |
+| 底盘 | JetAuto (mini STM32F407, FreeRTOS 电机 PID) |
+| 雷达 | RPLIDAR A1 (量程滤波 4m, 抗玻璃鬼影) |
+| 深度相机 | Orbbec AstraProPlus (UVC) |
+| 电池 | 11.1V 6000mAh LiPo |
+| 交互 | 网页 WebSocket 控制台 (端口 8090) |
+
+---
+
+## 🚀 快速开始
+
+```bash
+# 一键启动 (底盘 + 雷达 + 网页控制台)
+bash start_robot.sh
+
+# 子命令
+bash start_robot.sh nav        # 定位导航模式 (MCL 自动定位) + 点图导航
+bash start_robot.sh nav-stop   # 停导航
+bash start_robot.sh status     # 服务状态
+```
+
+浏览器打开 `http://<机器人IP>:8090` → 键盘遥控 / 2D 建图 / 3D 建图 / 点图导航。
+
+**自主探索：**
+```bash
+bash diag_tools/explore_run.sh   # 全流程: 建图 → 探索 → 自动回原点 → 存图
+```
+
+---
+
+<div align="center">
+
+**[English](README.md)** | **简体中文**
+
+*仅供学习交流使用。*
+
+</div>
