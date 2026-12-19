@@ -128,7 +128,7 @@ def send_goal(wx, wy, yaw):
     if gh is None or not gh.accepted:
         return None
     rf = gh.get_result_async()
-    return rf
+    return gh, rf
 
 # ---- 主循环: 选边界 → nav2 → 到达 → 重选 ----
 state('探索开始', 'frontier 评估中')
@@ -189,12 +189,13 @@ try:
         yaw = math.atan2(wy2 - py, wx2 - px)
         state(f'前往边界#{1}', f'目标 ({wx2:.2f},{wy2:.2f}) 距离 {dist:.1f}m '
               f'簇 {size}格 覆盖 {cov:.0f}%', cov)
-        rf = send_goal(wx2, wy2, yaw)
-        if rf is None:
+        goal_pair = send_goal(wx2, wy2, yaw)
+        if goal_pair is None:
             state('nav2 无法接单, 跳过该边界'); time.sleep(2)
             # 简单黑名单: 标记 visited 该处防死循环
             stamp_visited(wx, wy); save_visited()
             continue
+        gh, rf = goal_pair
         t_goal = time.time()
         result = None
         while time.time() - t_goal < NAV_TIMEOUT:

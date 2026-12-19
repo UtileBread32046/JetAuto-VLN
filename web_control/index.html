@@ -117,6 +117,31 @@
   .lightbox img { max-width:94vw; max-height:86vh; border:1px solid var(--border); border-radius:8px; }
   .lightbox .lb-cap { color:var(--text); margin-top:12px; font-size:14px; }
 
+  /* ---- AI 助手页 ---- */
+  .ai-input { font-family:inherit; font-size:14px; padding:10px 14px; background:var(--surface);
+              border:1px solid var(--border); border-radius:11px; color:var(--text); outline:none;
+              -webkit-user-select:text; user-select:text; }
+  .ai-input:focus { border-color:var(--blue); }
+  textarea.ai-input { width:100%; resize:vertical; line-height:1.6; }
+  select.ai-input { flex:1; min-width:180px; }
+  .ai-row { display:flex; gap:14px; width:100%; flex-wrap:wrap; align-items:center;
+            font-size:13px; color:var(--muted); margin-top:10px; }
+  .ai-row label { display:flex; flex-direction:column; gap:4px; }
+  .ai-row input[type=number] { width:90px; }
+  .ai-row .ai-inline { display:flex; align-items:center; gap:6px; font-size:13.5px; }
+  .ai-kv { font-size:13.5px; color:var(--muted); line-height:1.9; width:100%; }
+  .ai-kv b { color:var(--text); font-weight:600; }
+  .ai-log { width:100%; background:#11111b; border:1px solid var(--border); border-radius:10px;
+            padding:12px 14px; font-size:13.5px; line-height:1.7; color:var(--muted);
+            white-space:pre-wrap; word-break:break-word; max-height:280px; overflow:auto;
+            -webkit-user-select:text; user-select:text; }
+  .ai-decision { display:flex; align-items:center; gap:10px; flex-wrap:wrap; width:100%; }
+  .ai-confbar { flex:1; min-width:130px; height:8px; background:var(--surface);
+                border-radius:4px; overflow:hidden; }
+  .ai-confbar > div { height:100%; background:var(--green); transition:width .3s; }
+  .ai-act { font-size:12.5px; font-weight:700; padding:3px 12px; border-radius:12px;
+            border:1px solid var(--border); background:var(--surface); }
+
   @media (max-width:560px) {
     .topbar { gap:8px; }
     .statusbar { margin-left:0; width:100%; justify-content:center; }
@@ -132,6 +157,7 @@
       <button class="tab-btn active" data-tab="drive">🚗 开车</button>
       <button class="tab-btn" data-tab="mapping">🗺️ 建图</button>
       <button class="tab-btn" data-tab="service">⚙️ 服务</button>
+      <button class="tab-btn" data-tab="ai">🤖 AI</button>
     </nav>
     <div class="statusbar">
       <span id="conn" class="bad">● 未连接</span>
@@ -164,6 +190,24 @@
           <input type="range" id="ang" min="0.2" max="1.5" step="0.1" value="0.9">
         </div>
         <div class="twist">指令 <b id="tw">x 0.00 · y 0.00 · z 0.00</b></div>
+      </div>
+      <div class="avoidbar">
+        <button class="btn sv" id="avoidbtn">👁 视觉避障: 关</button>
+        <span id="avoidstat">未开启 — 雷达是 2D 扫描面, 扫不到太低(脚边)和太高(桌沿)的障碍; 开启后深度相机+YOLO 在你前进时替你踩刹车</span>
+        <div class="ai-inline" style="width:100%; margin-top:8px;">
+          <span style="font-size:13px; color:var(--muted); white-space:nowrap;">🎚 拦停距离</span>
+          <input type="range" id="avoidstopslider" min="40" max="60" step="1" value="60"
+                 style="flex:1; min-width:140px; accent-color:var(--blue);">
+          <input type="number" id="avoidstopcm" min="40" max="60" step="1" value="60"
+                 class="ai-input" style="width:74px; padding:6px 8px;"> <span style="font-size:13px; color:var(--muted);">cm</span>
+          <span id="avoidcurdist" style="font-size:14px; font-weight:700; color:var(--blue); min-width:88px;">当前 --cm</span>
+          <span id="avoidstopnote" style="font-size:12.5px; color:var(--muted);">放行滞回 +15cm · 网关 1s 内生效</span>
+        </div>
+      </div>
+      <div id="yolobox" style="display:none; margin-top:8px; text-align:center;">
+        <canvas id="yoloview" width="256" height="192"
+                style="border-radius:10px; border:1px solid #45475a; background:#11111b; max-width:100%;"></canvas>
+        <div id="yolocap" style="font-size:12px; color:#7f849c; margin-top:2px;">车眼 · YOLO 语义+深度测距</div>
       </div>
     </div>
     <div class="hint">
@@ -241,6 +285,8 @@
         <div class="card-actions">
           <button class="btn go" id="svcchassis">⟳ 底盘</button>
           <button class="btn go" id="svclidar">⟳ 雷达</button>
+          <button class="btn go" id="svccam">📷 相机</button>
+          <button class="btn st"  id="svccamoff">⏹ 相机</button>
           <button class="btn go" id="svcnavstart" disabled>▶ 启动导航</button>
           <button class="btn st"  id="svcnavstop" disabled>⏹ 停导航</button>
           <button class="btn st"  id="svcreboot">⟳⟳ 全部重启</button>
@@ -260,6 +306,109 @@
       <div id="memlist" style="font-size:14px; line-height:1.9; color:#a6adc8; max-height:220px; overflow:auto;">加载中…</div>
     </div>
     <div class="tab-note">💡 平时不用管这页 —— 底盘/雷达断流有看护自动救，这里是你手动兜底的入口</div>
+  </section>
+
+  <!-- ======== 页4: AI 助手 ======== -->
+  <section id="tab-ai" class="tab-page">
+    <div class="stack">
+
+      <!-- 卡1: Ollama 服务 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">🤖</span>
+          <div>
+            <div class="card-title">Ollama 推理服务 <span class="chip">局域网共享</span></div>
+            <div class="card-sub">填局域网里跑 Ollama 的机器地址（端口默认 11434），推理与视觉语言导航都走它</div>
+          </div>
+          <span id="aiping" class="badge">● 未检测</span>
+        </div>
+        <div class="card-actions">
+          <input id="aihost" class="ai-input" style="flex:1; min-width:230px;"
+                 placeholder="http://192.168.1.50:11434" spellcheck="false" autocapitalize="off" autocomplete="off">
+          <button class="btn sv" id="aipingbtn">🔗 测试连接</button>
+          <button class="btn go" id="aimodelbtn">📦 拉取模型</button>
+        </div>
+        <div class="ai-row">
+          <label>超时(秒)<input id="aitimeout" type="number" min="5" max="3600" class="ai-input"></label>
+          <label>温度(0~2)<input id="aitemp" type="number" step="0.1" min="0" max="2" class="ai-input"></label>
+          <label>最大生成 token<input id="ainumpredict" type="number" min="16" max="4096" step="16" class="ai-input"></label>
+          <label class="ai-inline" style="margin-top:18px;"><input type="checkbox" id="aivlnexec"> VLN 决策后自动执行(预留)</label>
+        </div>
+        <div class="card-msg" id="aipingmsg"></div>
+      </div>
+
+      <!-- 卡2: 模型 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">📦</span>
+          <div>
+            <div class="card-title">模型选择</div>
+            <div class="card-sub">文本推理选小语言模型；视觉导航选带图像能力的（如 llava / minicpm-v）</div>
+          </div>
+          <button class="btn sv" id="aimodelrefresh" title="重新拉取模型列表">↻</button>
+        </div>
+        <div class="card-actions">
+          <select id="aichatmodel" class="ai-input"></select>
+          <select id="aivismodel" class="ai-input"></select>
+        </div>
+        <div class="ai-kv" id="aimodellist" style="margin-top:10px;">未拉取模型列表</div>
+      </div>
+
+      <!-- 卡3: 推理测试 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">💬</span>
+          <div>
+            <div class="card-title">推理测试</div>
+            <div class="card-sub">小模型可能要等几秒到几十秒，右上角显示实时等待时间</div>
+          </div>
+          <span id="aichattime" class="badge"></span>
+        </div>
+        <textarea id="aiprompt" class="ai-input" rows="2" placeholder="问点什么，比如：你好，介绍一下自己"></textarea>
+        <div class="card-actions" style="margin-top:10px;">
+          <button class="btn go" id="aichatbtn">▶ 发送</button>
+          <label class="ai-inline"><input type="checkbox" id="aicamchk"> 带相机帧(需视觉模型 + 图库开着)</label>
+        </div>
+        <div class="ai-log" id="aichatout" style="margin-top:10px; display:none;"></div>
+        <div class="ai-kv" id="aichatstat" style="margin-top:8px;"></div>
+      </div>
+
+      <!-- 卡4: 视觉语言导航 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">🧭</span>
+          <div>
+            <div class="card-title">视觉语言导航 <span class="chip">决策+执行闭环</span></div>
+            <div class="card-sub">决策=只看模型怎么想；执行=真开车循环导航（每轮拍帧决策，goto 走 nav2，挂起探索任务）</div>
+          </div>
+          <span id="aivlnbadge" class="badge"></span>
+        </div>
+        <div class="card-actions">
+          <input id="aivlninstr" class="ai-input" style="flex:1; min-width:200px;"
+                 placeholder="比如：去电风扇那里" spellcheck="false" autocomplete="off">
+          <button class="btn sv" id="aivlnbtn">🧭 决策</button>
+          <button class="btn go" id="aivlnrun">▶ 执行</button>
+          <button class="btn" id="aivlnstop" style="border-color:#f38ba8; color:#f38ba8;">⏹ 停止</button>
+        </div>
+        <div class="ai-kv" id="aivlnout" style="margin-top:10px;"></div>
+        <div class="ai-log" id="aivlnraw" style="margin-top:8px; display:none;"></div>
+        <div class="ai-log" id="aivlnstate" style="margin-top:8px; display:none; max-height:200px; overflow-y:auto;"></div>
+      </div>
+
+      <!-- 卡5: 语义建图 (自动抓拍打标) -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-ico">🏷</span>
+          <div>
+            <div class="card-title">语义建图 <span class="chip">探索中自动打标</span></div>
+            <div class="card-sub">探索到新位置自动拍照 → 发局域网视觉模型打标 → 物体落成地图地标（黄点在平面图上）</div>
+          </div>
+          <span id="sembadge" class="badge">● 未运行</span>
+        </div>
+        <div class="ai-kv" id="semstate">抓拍/打标进程未运行 — 启动探索或建图后自动工作</div>
+      </div>
+    </div>
+    <div class="tab-note">💡 小模型跑在局域网其他机器上，JetAuto 只发请求 · 配置改动自动保存 · VLN 执行期间探索任务自动挂起，结束后恢复</div>
   </section>
 
 <script>
@@ -286,6 +435,208 @@ const _origTabHandler = () => {};
 new MutationObserver(() => {
   if (document.getElementById('tab-service').classList.contains('active')) loadMemory();
 }).observe(document.getElementById('tab-service'), {attributes: true, attributeFilter: ['class']});
+
+// ===== 🤖 AI 助手页 =====
+let aiCfg = null, aiLastPing = null, aiBusyTimer = null;
+const VLN_ACT_COLOR = {goto:'#a6e3a1', turn:'#89b4fa', stop:'#f9e2af', done:'#f9e2af', fail:'#f38ba8'};
+
+function aiApplyPing(p) {
+  aiLastPing = p;
+  const b = document.getElementById('aiping');
+  const m = document.getElementById('aipingmsg');
+  if (p && p.ok) {
+    b.textContent = '● 在线 v' + p.version; b.className = 'badge on';
+    m.textContent = '✅ ' + p.host + ' · 延迟 ' + p.latency_ms + 'ms';
+  } else {
+    b.textContent = '● 离线'; b.className = 'badge';
+    m.textContent = '⚠️ ' + ((p && p.error) || '未知错误');
+  }
+}
+
+function aiFillModels(list, err) {
+  aiModels = list || [];
+  const cur = {chat: (aiCfg||{}).chat_model || '', vis: (aiCfg||{}).vision_model || ''};
+  [['aichatmodel', cur.chat], ['aivismodel', cur.vis]].forEach(([id, c]) => {
+    const sel = document.getElementById(id);
+    sel.innerHTML = '<option value="">— 未选择 —</option>' +
+      aiModels.map(m => `<option value="${m.name}">${m.name} (${m.params||'?'} · ${m.size_gb}G)</option>`).join('');
+    sel.value = aiModels.some(m => m.name === c) ? c : '';
+  });
+  const el = document.getElementById('aimodellist');
+  if (err) { el.textContent = '❌ ' + err; return; }
+  if (!aiModels.length) { el.textContent = '模型列表为空 — 到 Ollama 机器上 ollama pull 拉模型'; return; }
+  el.innerHTML = aiModels.map(m =>
+    `· <b>${m.name}</b> — ${m.params||'?'} · ${m.size_gb}GB · ${m.quant||'?'} · 更新 ${m.modified||'?'}`).join('<br>');
+}
+
+function aiCollectCfg() {
+  const num = (id, dft) => { const v = parseFloat(document.getElementById(id).value); return isNaN(v) ? dft : v; };
+  return {
+    host: document.getElementById('aihost').value.trim(),
+    chat_model: document.getElementById('aichatmodel').value,
+    vision_model: document.getElementById('aivismodel').value,
+    timeout_s: num('aitimeout', 180),
+    temperature: num('aitemp', 0.7),
+    num_predict: num('ainumpredict', 256),
+    vln_auto_exec: document.getElementById('aivlnexec').checked,
+  };
+}
+
+async function aiSaveCfg() {
+  try {
+    const r = await fetch('/api/ai', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'save_config', config: aiCollectCfg()})}).then(r => r.json());
+    if (r.ok) {
+      aiCfg = r.config;
+      const b = document.getElementById('aiping');
+      const keep = b.textContent;
+      b.textContent = '💾 已保存'; b.className = 'badge';
+      clearTimeout(b._t);
+      b._t = setTimeout(() => aiApplyPing(aiLastPing), 1200);
+    }
+  } catch(e) {}
+}
+let aiSaveT = null;
+function aiAutoSave() { clearTimeout(aiSaveT); aiSaveT = setTimeout(aiSaveCfg, 600); }
+
+function aiBusy(btnId, timeId, on) {
+  document.getElementById(btnId).disabled = on;
+  const t = document.getElementById(timeId);
+  if (on) {
+    t.textContent = '⏳ 0.0s'; t.className = 'badge busy';
+    const t0 = Date.now();
+    aiBusyTimer = setInterval(() => { t.textContent = '⏳ ' + ((Date.now()-t0)/1000).toFixed(1) + 's'; }, 100);
+  } else {
+    clearInterval(aiBusyTimer);
+    if (timeId === 'aivlnbadge') t.textContent = '';   // 推理秒数只对推理测试卡保留
+  }
+}
+
+async function aiPost(body) {
+  return fetch('/api/ai', {method:'POST', headers:{'Content-Type':'application/json'},
+                           body: JSON.stringify(body)}).then(r => r.json());
+}
+
+async function aiPing() {
+  const b = document.getElementById('aipingbtn');
+  b.disabled = true;
+  document.getElementById('aiping').textContent = '● 检测中…';
+  try { aiApplyPing(await aiPost({action:'ping'})); }
+  catch(e) { aiApplyPing({ok:false, error:'请求失败: ' + e}); }
+  b.disabled = false;
+}
+
+async function aiModelsFetch() {
+  try {
+    const r = await aiPost({action:'models'});
+    aiFillModels(r.models || [], r.ok ? null : r.error);
+  } catch(e) { aiFillModels([], '请求失败: ' + e); }
+}
+
+async function aiChat() {
+  const p = document.getElementById('aiprompt').value.trim();
+  if (!p) return;
+  const out = document.getElementById('aichatout');
+  const stat = document.getElementById('aichatstat');
+  aiBusy('aichatbtn', 'aichattime', true);
+  out.style.display = 'block'; out.textContent = '推理中…'; stat.textContent = '';
+  try {
+    const r = await aiPost({action:'chat', prompt: p,
+                            use_cam: document.getElementById('aicamchk').checked,
+                            model: document.getElementById('aichatmodel').value || undefined});
+    if (r.ok) {
+      out.textContent = r.content;
+      stat.innerHTML = `模型 <b>${r.model}</b> · ${r.eval_count||0} tokens` +
+        (r.tok_s ? ` · ${r.tok_s} tok/s` : '') + ` · 耗时 ${r.total_s}s`;
+    } else { out.textContent = '❌ ' + (r.error || '推理失败'); stat.textContent = ''; }
+  } catch(e) { out.textContent = '❌ 请求失败: ' + e; }
+  aiBusy('aichatbtn', 'aichattime', false);
+}
+
+async function aiVln() {
+  const instr = document.getElementById('aivlninstr').value.trim();
+  if (!instr) return;
+  const out = document.getElementById('aivlnout');
+  const raw = document.getElementById('aivlnraw');
+  aiBusy('aivlnbtn', 'aivlnbadge', true);
+  out.textContent = '决策中…'; raw.style.display = 'none';
+  try {
+    const r = await aiPost({action:'vln', instruction: instr});
+    if (r.ok && r.decision) {
+      const d = r.decision;
+      const col = VLN_ACT_COLOR[d.action] || '#a6adc8';
+      const tgt = (typeof d.x === 'number' && typeof d.y === 'number') ? `(${d.x.toFixed(2)}, ${d.y.toFixed(2)})` : '无';
+      const conf = Math.round((d.confidence || 0) * 100);
+      out.innerHTML =
+        `<div class="ai-decision">` +
+        `<span class="ai-act" style="color:${col}; border-color:${col}">${d.action}</span>` +
+        `<span>目标点 <b>${tgt}</b></span>` +
+        `<span>方向 <b>${d.direction || '-'}</b></span>` +
+        `<span style="min-width:96px;">置信 ${conf}%</span>` +
+        `<div class="ai-confbar"><div style="width:${conf}%"></div></div></div>` +
+        `<div style="margin-top:8px;">💭 ${d.reasoning || ''}</div>`;
+      raw.textContent = r.raw; raw.style.display = 'block';
+      // 「VLN 决策后自动执行」开着 → 决策可行(goto/done)即发起真实执行
+      if ((aiCfg || {}).vln_auto_exec && ['goto', 'turn', 'done'].includes(d.action)) {
+        aiVlnRun();
+      }
+    } else {
+      out.textContent = '❌ ' + (r.error || r.parse_error || '决策失败');
+      if (r.raw) { raw.textContent = r.raw; raw.style.display = 'block'; }
+    }
+  } catch(e) { out.textContent = '❌ 请求失败: ' + e; }
+  aiBusy('aivlnbtn', 'aivlnbadge', false);
+}
+
+async function aiLoad() {
+  try {
+    const d = await fetch('/api/ai').then(r => r.json());
+    aiCfg = d.config || {};
+    document.getElementById('aihost').value = aiCfg.host || '';
+    document.getElementById('aitimeout').value = aiCfg.timeout_s;
+    document.getElementById('aitemp').value = aiCfg.temperature;
+    document.getElementById('ainumpredict').value = aiCfg.num_predict;
+    document.getElementById('aivlnexec').checked = !!aiCfg.vln_auto_exec;
+    aiApplyPing(d.ping);
+    aiFillModels(d.models || [], d.models_error);
+  } catch(e) { document.getElementById('aipingmsg').textContent = '❌ 加载失败: ' + e; }
+}
+
+// ===== 🧭 VLN 真实执行 (决策循环在车上 vln_agent.py, 这里只发指令+看状态) =====
+function aiVlnRun() {
+  const instr = document.getElementById('aivlninstr').value.trim();
+  if (!instr) {
+    document.getElementById('aivlnout').textContent = '⚠️ 先输入指令, 比如: 去电风扇那里';
+    return;
+  }
+  if (!vlnUi || !vlnUi.agent_alive) {
+    document.getElementById('aivlnout').textContent = '⏳ 正在拉起车上的 VLN 执行器 (约 3~5 秒)…';
+  } else {
+    document.getElementById('aivlnout').textContent = '▶ 指令已发, 看「执行中」日志…';
+  }
+  ws.send(JSON.stringify({type: 'vln_start', instruction: instr}));
+}
+function aiVlnStop() {
+  ws.send(JSON.stringify({type: 'vln_stop'}));
+  const o = document.getElementById('aivlnout');
+  o.textContent = '⏹ 已请求中止当前任务…';
+}
+
+// 事件绑定
+document.getElementById('aipingbtn').onclick = aiPing;
+document.getElementById('aimodelbtn').onclick = aiModelsFetch;
+document.getElementById('aimodelrefresh').onclick = aiModelsFetch;
+document.getElementById('aichatbtn').onclick = aiChat;
+document.getElementById('aivlnbtn').onclick = aiVln;
+document.getElementById('aivlnrun').onclick = aiVlnRun;
+document.getElementById('aivlnstop').onclick = aiVlnStop;
+document.getElementById('aivlninstr').addEventListener('keydown', e => { if (e.key === 'Enter') aiVln(); });
+['aihost','aichatmodel','aivismodel','aitimeout','aitemp','ainumpredict','aivlnexec']
+  .forEach(id => document.getElementById(id).addEventListener('change', aiAutoSave));
+// AI 页可见时自动加载配置/状态 (切页触发)
+new MutationObserver(() => {
+  if (document.getElementById('tab-ai').classList.contains('active')) aiLoad();
+}).observe(document.getElementById('tab-ai'), {attributes: true, attributeFilter: ['class']});
 
 const ws = new WebSocket((location.protocol==='https:'?'wss://':'ws://') + location.host + '/ws');
 const keys = new Set();
@@ -325,6 +676,9 @@ ws.onmessage = e => {
       document.getElementById('camcap').textContent =
         '实时相机(车眼里的世界) · ' + new Date().toLocaleTimeString();
     }
+    if (yoloOn) yoloFrame(m.jpg);   // 避障开启: 每帧喂浏览器 YOLO + 小窗预览
+  } else if (m.type === 'avoid') {
+    applyAvoid(m);
   }
 };
 
@@ -418,10 +772,13 @@ function applySvc(s) {
   const anyDown = !s.chassis || !s.lidar;
   badge.textContent = (s.chassis ? '●底盘' : '○底盘') + ' ' +
                       (s.lidar ? '●雷达' : '○雷达') + ' ' +
+                      (s.camera ? '●相机' : '○相机') + ' ' +
                       (s.nav ? '●导航' : '○导航');
   badge.className = 'badge ' + (s.busy ? 'busy' : (anyDown ? '' : 'on'));
   document.getElementById('svcnavstart').disabled = s.busy || s.nav;
   document.getElementById('svcnavstop').disabled = s.busy || !s.nav;
+  document.getElementById('svccam').disabled = s.busy || s.camera;
+  document.getElementById('svccamoff').disabled = s.busy || !s.camera;
   ['svcchassis', 'svclidar', 'svcreboot'].forEach(
     id => document.getElementById(id).disabled = s.busy);
 }
@@ -432,6 +789,12 @@ document.getElementById('svcchassis').onclick = () => {
 document.getElementById('svclidar').onclick = () => {
   if (!confirm('重启雷达驱动？(含USB自愈, 最长约1分钟)')) return;
   ws.send(JSON.stringify({type:'svc', cmd:'restart_lidar'}));
+};
+document.getElementById('svccam').onclick = () => {
+  ws.send(JSON.stringify({type:'svc', cmd:'start_cam'}));
+};
+document.getElementById('svccamoff').onclick = () => {
+  ws.send(JSON.stringify({type:'svc', cmd:'stop_cam'}));
 };
 document.getElementById('svcnavstart').onclick = () => {
   if (!confirm('启动导航？含全局定位, 约1-2分钟, 期间车不要动')) return;
@@ -460,14 +823,26 @@ function release(k) { keys.delete(k); send(k, false); document.querySelectorAll(
 function estop() { keys.clear(); send(' ', true); document.querySelectorAll('.key').forEach(el=>el.classList.remove('active')); updateTwist(); }
 
 const VALID = ['w','a','s','d','arrowleft','arrowright'];
+function typing() {
+  const a = document.activeElement;
+  return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
+}
 window.addEventListener('keydown', e => {
+  if (typing()) return;  // 输入框聚焦(AI页签等): WASD/方向键/空格全归打字, 不碰车控
   const k = e.key.toLowerCase();
   if (k === ' ') { e.preventDefault(); estop(); return; }
   if (!VALID.includes(k) || keys.has(k)) return;
   e.preventDefault(); press(k);
 });
-window.addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (VALID.includes(k) || k===' ') release(k); });
+window.addEventListener('keyup', e => {
+  if (typing()) return;
+  const k = e.key.toLowerCase();
+  if (VALID.includes(k) || k===' ') release(k);
+});
 window.addEventListener('blur', () => [...keys].forEach(release));
+// 聚焦任何输入框时释放已在按的键 (按着w时点进输入框=焦点转移不产生keyup, 不释放会卡键)
+document.querySelectorAll('input, textarea').forEach(el =>
+  el.addEventListener('focus', () => [...keys].forEach(release)));
 
 // 触屏支持：按住虚拟按键
 document.querySelectorAll('.key[data-k]').forEach(el => {
@@ -493,6 +868,9 @@ let memLms = {};     // 空间记忆地标 {name: {x,y,note}} — status 持续�
 let visData = null;    // visited 覆盖层 {w,h,data}
 let mapRot = 0;      // 地图旋转角(弧度) — 建图坐标系朝向每轮不同, 用户自助转图对齐习惯
 let followCar = false; // 视野跟随车位 (默认关: 图静止)
+let vlnMarks = [];   // 🏷 YOLO 障碍标点 [{cls,x,y,conf,mm}] — vln 推送
+let semLms = [];     // 🏷 语义地标库 [{name,x,y,note,img}] — vln 推送
+let vlnUi = null;    // VLN 执行器状态 {phase, round, log[], result...}
 function canvasToWorld(cx_, cy_) {
   // 画布像素 → 世界坐标: 先逆旋转(图是旋转着画的), 再走视野逆变换
   let dx = cx_ - cv.width / 2, dy = cy_ - cv.height / 2;
@@ -522,8 +900,62 @@ ws.addEventListener('message', e => {
   } else if (m.type === 'nav') {
     navState = m;
     updateNavUi();
+  } else if (m.type === 'vln') {
+    vlnMarks = m.marks || [];
+    semLms = m.sem_lms || [];
+    vlnUi = m;
+    updateVlnUi();
   }
 });
+
+// ===== 🧭 VLN 执行器状态卡 =====
+function updateVlnUi() {
+  if (!vlnUi) return;
+  const el = document.getElementById('aivlnstate');
+  const badge = document.getElementById('aivlnbadge');
+  const ph = vlnUi.phase || 'idle';
+  if (ph === 'running') {
+    badge.textContent = `● 执行中 第${vlnUi.round || 0}轮`;
+    badge.className = 'badge on';
+    el.style.display = 'block';
+    const d = vlnUi.decision;
+    let html = `<b style="color:#cdd6f4">「${vlnUi.instruction || ''}」</b> 第${vlnUi.round}轮` +
+      (d ? ` · 模型: <span style="color:${VLN_ACT_COLOR[d.action] || '#a6adc8'}">${d.action}</span>` : '') + '<br>';
+    (vlnUi.log || []).forEach(l => { html += l + '<br>'; });
+    el.innerHTML = html;
+    el.scrollTop = el.scrollHeight;
+  } else {
+    const alive = vlnUi.agent_alive;
+    badge.textContent = alive ? '● 待命' : '○ 执行器未运行';
+    badge.className = alive ? 'badge on' : 'badge';
+    if (vlnUi.result) {
+      el.style.display = 'block';
+      el.innerHTML = '<b style="color:#cdd6f4">上轮结果:</b> ' + vlnUi.result +
+        '<br>' + (vlnUi.log || []).slice(-3).join('<br>');
+    }
+  }
+  // 语义建图卡
+  const sb = document.getElementById('sembadge');
+  const se = document.getElementById('semstate');
+  const lb = vlnUi.labeler || {}, cap = vlnUi.capture_alive, la = vlnUi.labeler_alive;
+  const pj = vlnUi.proj || {};
+  let shtml = '';
+  shtml += `抓拍 ${cap ? '✓' : '✗'} · 打标 ${la ? '✓' : '✗'}` +
+    (lb.model ? ` (${lb.model})` : '') + ' · 待打标 ' + (lb.pending || 0) +
+    ' · 已打标 ' + (lb.labeled || 0) +
+    (lb.skipped ? ' · 跳过 ' + lb.skipped : '') + '<br>';
+  if (lb.last) {
+    shtml += `最近: ${lb.last.objects && lb.last.objects.length ? '🏷 ' + lb.last.objects.join('、') : '📷 无物体'}` +
+      (lb.last.scene ? ` — ${lb.last.scene}` : '') + '<br>';
+  }
+  if (lb.last_error) shtml += `<span style="color:#f38ba8">✗ ${String(lb.last_error).slice(0, 100)}</span><br>`;
+  shtml += `YOLO 标点 ${vlnMarks.length} 个` +
+    (pj.depth_age != null ? ` (深度 ${pj.depth_age}s${pj.approx_ci ? ' · 近似内参' : ''})` : ' (深度未连)') +
+    ` · 语义地标 ${semLms.length} 个`;
+  se.innerHTML = shtml;
+  sb.textContent = la ? (lb.pending ? `● 打标中 (待${lb.pending})` : '● 运行中') : '● 未运行';
+  sb.className = la ? 'badge on' : 'badge';
+}
 
 // 地图状态浮层: 没建图时明确说出来, 别冻着一张旧图让用户以为坏了
 setInterval(() => {
@@ -637,6 +1069,31 @@ function draw() {
     ctx.beginPath(); ctx.arc(gx, gy, 5, 0, 6.2832); ctx.fill();
     ctx.font = '12px sans-serif';
     ctx.fillText(nm, gx + 8, gy - 6);
+  }
+
+  // 🏷 语义地标库 (打标器自动落库): 青色菱形+名字
+  for (const lm of semLms) {
+    const [gx, gy] = worldToPx(lm.x, lm.y, view);
+    if (gx < -30 || gy < -30 || gx > cv.width + 30 || gy > cv.height + 30) continue;
+    ctx.fillStyle = '#94e2d5';
+    ctx.save(); ctx.translate(gx, gy); ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-4, -4, 8, 8); ctx.restore();
+    ctx.font = '11px sans-serif';
+    ctx.fillStyle = '#94e2d5';
+    ctx.fillText(lm.name, gx + 8, gy + 4);
+  }
+
+  // 🏷 YOLO 障碍标点 (yolo_projector 投影): 橙色空心圈, 近距更醒目
+  for (const mk of vlnMarks) {
+    const [gx, gy] = worldToPx(mk.x, mk.y, view);
+    if (gx < -20 || gy < -20 || gx > cv.width + 20 || gy > cv.height + 20) continue;
+    const near = mk.mm && mk.mm < 800;
+    ctx.strokeStyle = near ? '#f38ba8' : '#fab387';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(gx, gy, near ? 6 : 4.5, 0, 6.2832); ctx.stroke();
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle = ctx.strokeStyle;
+    if (mk.cls && mk.cls !== '?') ctx.fillText(mk.cls, gx + 6, gy - 5);
   }
 
   // 📍 校准手势预览: 绿色起点圈 + 朝向箭头
@@ -859,6 +1316,207 @@ document.getElementById('galbtn').onclick = openGallery;
 document.getElementById('galclose').onclick = closeGallery;
 document.getElementById('lightbox').onclick = closeLightbox;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+
+// ======== 视觉避障: 开关 + 浏览器端 YOLO (onnxruntime-web) ========
+// YOLO 不在车上跑 — 车(Nano 4核A57)跑不动, 但你的浏览器(电脑/手机)可以:
+// JPEG 帧由后端 2Hz 推来 → 这里推理 → 检测框发回 → 车上网关用深度图给框测距拦截
+let yoloOn = false, ortSess = null, yoloBusy = false, yoloImg = null;
+const COCO = ['person','bicycle','car','motorcycle','airplane','bus','train','truck','boat',
+  'traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog',
+  'horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag',
+  'tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat',
+  'baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup',
+  'fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot',
+  'hot dog','pizza','donut','cake','chair','couch','potted plant','bed','dining table',
+  'toilet','tv','laptop','mouse','remote','keyboard','cell phone','microwave','oven',
+  'toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear',
+  'hair drier','toothbrush'];
+const YOLO_SIZE = 416, CONF_TH = 0.32, NMS_IOU = 0.45, MAX_DET = 8;
+
+function applyAvoid(m) {
+  const btn = document.getElementById('avoidbtn');
+  const stat = document.getElementById('avoidstat');
+  const cap = document.getElementById('yolocap');
+  yoloOn = m.on;
+  document.getElementById('yolobox').style.display = m.on ? 'block' : 'none';
+  // 🎚 拦停距离回填 (滑块/输入框正在操作时不覆盖用户输入)
+  if (m.stop_mm) {
+    const cm = Math.round(m.stop_mm / 10);
+    const slider = document.getElementById('avoidstopslider');
+    const num = document.getElementById('avoidstopcm');
+    const editing = document.activeElement === slider || document.activeElement === num;
+    if (!editing) {
+      if (cm >= +slider.min && cm <= +slider.max) slider.value = cm;
+      num.value = cm;
+    }
+    // 📏 当前距离实时展示 (深度 ROI 最近; 无数据时保留占位, 不做时间窗判断 —
+    // 12-17 教训: m.ts 时间窗在时钟不同步的设备上恒 false, 且 onmessage 内
+    // 抛异常会打死 status 处理 → 看门狗无限踢线重连)
+    if (m.cur_mm != null) {
+      const cm = Math.round(m.cur_mm / 10);
+      const el = document.getElementById('avoidcurdist');
+      const over = m.stop_mm && m.cur_mm <= m.stop_mm;
+      el.textContent = '当前 ' + cm + ' cm';
+      el.style.color = over ? '#f38ba8' : (m.cur_mm < (m.stop_mm || 600) * 1.3 ? '#f9e2af' : '#a6e3a1');
+    }
+    document.getElementById('avoidstopnote').textContent =
+      '放行滞回 +' + Math.round(((m.clear_mm || m.stop_mm + 150) - m.stop_mm) / 10) + 'cm · 生效 ' +
+      (m.stop_mm / 100).toFixed(2) + 'm';
+  }
+  if (m.tripped) {
+    btn.textContent = '🛑 已拦停 ' + (m.mm / 1000).toFixed(2) + ' m';
+    btn.style.color = '#f38ba8';
+    stat.textContent = m.msg || '';
+    stat.style.color = '#f38ba8';
+  } else {
+    btn.textContent = m.on ? '👁 视觉避障: 开' : '👁 视觉避障: 关';
+    btn.style.color = '';
+    stat.textContent = m.msg || '未开启';
+    stat.style.color = '';
+  }
+  if (m.on && m.dmin) cap.textContent = '车眼 · 最近 ' + (m.dmin / 1000).toFixed(2) + ' m';
+  if (m.on && (m.depth_age === null || m.depth_age > 2)) {
+    stat.textContent = (m.msg || '') + ' ⚠ 深度离线(安全直通中)';
+    stat.style.color = '#f9e2af';
+  }
+  if (m.on && !m.enc) stat.textContent = '⚠ 深度流离线(直通中)· ' + (m.msg || '等待相机');
+}
+
+document.getElementById('avoidbtn').onclick = () => {
+  ws.send(JSON.stringify({type: 'avoid', on: !yoloOn}));
+};
+// 🎚 拦停距离: 滑块↔输入框双向联动, 松手/改完即发 (网关写文件 1s 内生效)
+(() => {
+  const slider = document.getElementById('avoidstopslider');
+  const num = document.getElementById('avoidstopcm');
+  let t = null;
+  const send = cm => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      cm = Math.max(40, Math.min(60, Math.round(cm)));
+      ws.send(JSON.stringify({type: 'avoid_thresh', mm: cm * 10}));
+    }, 300);   // 拖动节流 300ms, 别刷屏
+  };
+  slider.addEventListener('input', () => { num.value = slider.value; send(+slider.value); });
+  num.addEventListener('change', () => {
+    let v = +num.value;
+    if (isNaN(v)) { num.value = slider.value; return; }
+    v = Math.max(40, Math.min(60, v));
+    num.value = v;
+    if (v >= +slider.min && v <= +slider.max) slider.value = v;
+    else slider.value = v;   // 超范围时滑块钳到边界, 输入框保留实际值
+    send(v);
+  });
+})();
+
+function loadOrt() {
+  return new Promise((res, rej) => {
+    if (window.ort) return res();
+    const s = document.createElement('script');
+    s.src = '/img/yolo/ort.min.js';
+    s.onload = res; s.onerror = () => rej(new Error('ort.min.js 加载失败'));
+    document.head.appendChild(s);
+  });
+}
+
+async function initYolo() {
+  if (ortSess) return;
+  await loadOrt();
+  ort.env.wasm.numThreads = 1;            // 无 COOP/COEP 头, 无 SharedArrayBuffer
+  ort.env.wasm.simd = true;
+  ort.env.wasm.wasmPaths = '/img/yolo/';
+  ortSess = await ort.InferenceSession.create('/img/yolo/yolov8n.onnx',
+    {executionProviders: ['wasm'], graphOptimizationLevel: 'all'});
+  document.getElementById('yolocap').textContent = '车眼 · YOLO 已就绪';
+}
+
+async function yoloFrame(jpgB64) {
+  // 小窗预览永远画(看得见车在看什么); 推理防重入(上一帧没跑完就丢这帧)
+  if (!yoloImg) yoloImg = new Image();
+  yoloImg.onload = () => drawView(null);
+  yoloImg.src = 'data:image/jpeg;base64,' + jpgB64;
+  if (!ortSess) { initYolo().catch(e => { document.getElementById('yolocap').textContent = 'YOLO 不可用: ' + e.message; }); return; }
+  if (yoloBusy || !yoloImg.complete) return;
+  yoloBusy = true;
+  try {
+    const dets = await inferYolo(yoloImg);
+    drawView(dets);
+    if (ws.readyState === 1)
+      ws.send(JSON.stringify({type: 'yolo_dets', dets}));
+  } catch (e) { /* 帧异常丢弃即可 */ }
+  yoloBusy = false;
+}
+
+function drawView(dets) {
+  const cv = document.getElementById('yoloview');
+  const g = cv.getContext('2d');
+  g.drawImage(yoloImg, 0, 0, cv.width, cv.height);
+  if (!dets) return;
+  g.lineWidth = 2; g.font = '11px sans-serif';
+  for (const d of dets) {
+    const x = d.x * cv.width, y = d.y * cv.height;
+    const w = d.w * cv.width, h = d.h * cv.height;
+    g.strokeStyle = '#a6e3a1';
+    g.strokeRect(x, y, w, h);
+    g.fillStyle = 'rgba(17,17,27,.75)';
+    const t = d.cls + ' ' + Math.round(d.conf * 100) + '%';
+    g.fillRect(x, y - 13, g.measureText(t).width + 6, 13);
+    g.fillStyle = '#a6e3a1';
+    g.fillText(t, x + 3, y - 3);
+  }
+}
+
+function inferYolo(img) {
+  // letterbox → NCHW float32 → ort.run → yolov8 后处理(maxcls + NMS)
+  const S = YOLO_SIZE;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  const sc = Math.min(S / img.width, S / img.height);
+  const dw = img.width * sc, dh = img.height * sc;
+  const dx = (S - dw) / 2, dy = (S - dh) / 2;
+  g.fillStyle = '#333'; g.fillRect(0, 0, S, S);       // letterbox 灰边
+  g.drawImage(img, dx, dy, dw, dh);
+  const px = g.getImageData(0, 0, S, S).data;
+  const inp = new Float32Array(3 * S * S);
+  for (let i = 0, p = 0; i < S * S; i++, p += 4) {
+    inp[i] = px[p] / 255;                             // R
+    inp[S * S + i] = px[p + 1] / 255;                 // G
+    inp[2 * S * S + i] = px[p + 2] / 255;             // B
+  }
+  const t = new ort.Tensor('float32', inp, [1, 3, S, S]);
+  return ortSess.run({[ortSess.inputNames[0]]: t}).then(out => {
+    const o = out[ortSess.outputNames[0]].data;       // [1, 84, 8400]
+    const C = out[ortSess.outputNames[0]].dims[1];    // 84 = 4 box + 80 cls
+    const A = out[ortSess.outputNames[0]].dims[2];
+    const cands = [];
+    for (let a = 0; a < A; a++) {
+      let ci = -1, cs = 0;
+      for (let k = 4; k < C; k++) {
+        const s = o[k * A + a];
+        if (s > cs) { cs = s; ci = k - 4; }
+      }
+      if (cs < CONF_TH) continue;
+      const cx = o[a], cy = o[A + a], w = o[2 * A + a], h = o[3 * A + a];
+      cands.push({x: (cx - w / 2 - dx) / dw, y: (cy - h / 2 - dy) / dh,
+                  w: w / dw, h: h / dh, conf: cs, cls: COCO[ci] || ci});
+    }
+    cands.sort((p, q) => q.conf - p.conf);
+    const keep = [];
+    for (const d of cands) {
+      if (keep.length >= MAX_DET) break;
+      let bad = false;
+      for (const k of keep) {
+        const ix = Math.max(d.x, k.x), iy = Math.max(d.y, k.y);
+        const ax = Math.min(d.x + d.w, k.x + k.w), ay = Math.min(d.y + d.h, k.y + k.h);
+        const inter = Math.max(0, ax - ix) * Math.max(0, ay - iy);
+        const uni = d.w * d.h + k.w * k.h - inter;
+        if (uni > 0 && inter / uni > NMS_IOU) { bad = true; break; }
+      }
+      if (!bad) keep.push(d);
+    }
+    return keep;
+  });
+}
 </script>
 </body>
 </html>

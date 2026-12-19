@@ -331,7 +331,8 @@ class LineFollowCleanNode(Node):
         right_nonan = np.isfinite(right_range[right_nonzero])
         min_dist_left_ = left_range[left_nonzero][left_nonan]
         min_dist_right_ = right_range[right_nonzero][right_nonan]
-        if min_dist_left < self.stop_threshold or min_dist_right < self.stop_threshold: 
+        if ((min_dist_left_.size and np.min(min_dist_left_) < self.stop_threshold) or
+                (min_dist_right_.size and np.min(min_dist_right_) < self.stop_threshold)):
             self.stop = True
         else:
             self.count_stop += 1

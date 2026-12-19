@@ -22,6 +22,7 @@ from sdk.common import vector_2d_angle
 from geometry_msgs.msg import Twist, Point
 from servo_controller_msgs.msg import ServosPosition
 from servo_controller.action_group_controller import ActionGroupController
+from servo_controller.bus_servo_control import set_servo_position
 from ros_robot_controller_msgs.msg import BuzzerState, MotorsState, MotorState
 
 faulthandler.enable()
@@ -177,6 +178,9 @@ class BodyControlNode(Node):
     def shutdown(self, signum, frame):
         self.running = False
 
+    def set_servos(self, duration, positions):
+        set_servo_position(self.joints_pub, duration, positions)
+
     def image_callback(self, ros_image):
         rgb_image = np.ndarray(shape=(ros_image.height, ros_image.width, 3), dtype=np.uint8, buffer=ros_image.data)  # 将自定义图像消息转化为图像
         if self.image_queue.full():
@@ -187,7 +191,7 @@ class BodyControlNode(Node):
 
     def move(self, *args):
         if args[0].angular.z == 1:
-            set_servos(self.joints_pub, 0.1, ((9, 650), ))
+            self.set_servos(0.1, ((9, 650), ))
             time.sleep(0.2)
             motor1 = MotorState()
             motor1.id = 2
@@ -195,18 +199,22 @@ class BodyControlNode(Node):
             motor2 = MotorState()
             motor2.id = 4
             motor2.rps = 1
-            self.motor_pub.publish([motor1, motor2])
+            motor_msg = MotorsState()
+            motor_msg.data = [motor1, motor2]
+            self.motor_pub.publish(motor_msg)
             time.sleep(7.5)
-            set_servos(self.joints_pub, 0.1, ((9, 500), ))
+            self.set_servos(0.1, ((9, 500), ))
             motor1 = MotorState()
             motor1.id = 2
             motor1.rps = 0
             motor2 = MotorState()
             motor2.id = 4
             motor2.rps = 0
-            self.motor_pub.publish([motor1, motor2])
+            motor_msg = MotorsState()
+            motor_msg.data = [motor1, motor2]
+            self.motor_pub.publish(motor_msg)
         elif args[0].angular.z == -1:
-            set_servos(self.joints_pub, 0.1, ((9, 350), ))
+            self.set_servos(0.1, ((9, 350), ))
             time.sleep(0.2)
             motor1 = MotorState()
             motor1.id = 2
@@ -214,16 +222,20 @@ class BodyControlNode(Node):
             motor2 = MotorState()
             motor2.id = 4
             motor2.rps = -1
-            self.motor_pub.publish([motor1, motor2])
+            motor_msg = MotorsState()
+            motor_msg.data = [motor1, motor2]
+            self.motor_pub.publish(motor_msg)
             time.sleep(8)
-            set_servos(self.joints_pub, 0.1, ((9, 500), ))
+            self.set_servos(0.1, ((9, 500), ))
             motor1 = MotorState()
             motor1.id = 2
             motor1.rps = 0
             motor2 = MotorState()
             motor2.id = 4
             motor2.rps = 0
-            self.motor_pub.publish([motor1, motor2])
+            motor_msg = MotorsState()
+            motor_msg.data = [motor1, motor2]
+            self.motor_pub.publish(motor_msg)
         else:
             self.mecanum_pub.publish(args[0])
             time.sleep(args[1])

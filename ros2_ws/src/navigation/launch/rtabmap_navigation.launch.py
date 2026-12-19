@@ -10,7 +10,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction, OpaqueFunction, TimerAction
 
 def launch_setup(context):
-    compiled = os.environ['need_compile']
+    compiled = os.environ.get('need_compile', 'False')
     if compiled == 'True':
         slam_package_path = get_package_share_directory('slam')
         navigation_package_path = get_package_share_directory('navigation')
@@ -20,8 +20,8 @@ def launch_setup(context):
 
     sim = LaunchConfiguration('sim', default='false').perform(context)
     map_name = LaunchConfiguration('map', default='').perform(context)
-    robot_name = LaunchConfiguration('robot_name', default=os.environ['HOST']).perform(context)
-    master_name = LaunchConfiguration('master_name', default=os.environ['MASTER']).perform(context)
+    robot_name = LaunchConfiguration('robot_name', default=os.environ.get('HOST', '127.0.0.1')).perform(context)
+    master_name = LaunchConfiguration('master_name', default=os.environ.get('MASTER', '127.0.0.1')).perform(context)
 
     sim_arg = DeclareLaunchArgument('sim', default_value=sim)
     map_name_arg = DeclareLaunchArgument('map', default_value=map_name)

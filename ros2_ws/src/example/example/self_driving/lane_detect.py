@@ -5,6 +5,7 @@
 # 无人驾驶车道线提取
 import cv2
 import math
+import time
 import numpy as np
 import sdk.common as common
 
@@ -167,16 +168,22 @@ def image_callback(ros_image):
     image = rgb_image
 
 if __name__ == '__main__':
-    import rclpy
     from sensor_msgs.msg import Image
+    import rclpy
+    from rclpy.node import Node
 
+    class LaneImageNode(Node):
+        def __init__(self):
+            super().__init__('lane_detect_test')
+            camera = self.declare_parameter('depth_cam_name', 'depth_cam').value
+            self.create_subscription(Image, f'/{camera}/rgb/image_raw', image_callback, 1)
+
+    rclpy.init()
+    node = LaneImageNode()
     lane_detect = LaneDetector('yellow')
-
-    rospy.init_node('lane_detect_test', anonymous=True)
-    camera = rospy.get_param('/depth_cam_name', 'depth_cam')
-    rospy.Subscriber('/%s/rgb/image_raw' % camera, Image, image_callback, queue_size=1)
-
-    while not rospy.is_shutdown():
+    try:
+      while rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=0.01)
         if image is not None:
             binary_image = lane_detect.get_binary(image)
 
@@ -197,6 +204,9 @@ if __name__ == '__main__':
             cv2.waitKey(1)
         else:
             time.sleep(0.01)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 

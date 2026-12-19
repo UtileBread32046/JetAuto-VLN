@@ -8,7 +8,7 @@ from launch import LaunchDescription, LaunchService
 from launch.substitutions import LaunchConfiguration
 
 def generate_launch_description():
-    compiled = os.environ['need_compile']
+    compiled = os.environ.get('need_compile', 'False')
     use_sim_time = LaunchConfiguration('use_sim_time', default='false')
     map_frame = LaunchConfiguration('map_frame', default='map')
     odom_frame = LaunchConfiguration('odom_frame', default='odom')

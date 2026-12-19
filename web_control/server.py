@@ -17,6 +17,7 @@ import signal
 import subprocess
 
 import numpy as np
+import cv2
 import sys
 import threading
 import time
@@ -30,7 +31,7 @@ import struct
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-from std_msgs.msg import UInt16
+from std_msgs.msg import UInt16, String
 from nav_msgs.msg import Odometry, OccupancyGrid
 from sensor_msgs.msg import LaserScan, Image
 import tf2_ros
@@ -40,6 +41,9 @@ import tornado.ioloop
 import tornado.web
 import tornado.websocket
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ai_bridge   # 局域网 Ollama 推理网关(零依赖, 配置/模型/对话/VLN)
+
 MAX_LIN = 0.4    # m/s 硬上限
 MAX_ANG = 1.5    # rad/s 硬上限
 PUB_PERIOD = 0.15
@@ -48,8 +52,11 @@ PUB_PERIOD = 0.15
 class RosBridge(Node):
     def __init__(self):
         super().__init__('web_keyboard_ctrl')
-        # 11-27: 避障气囊已移除 — 键盘直发 /cmd_vel (无拦截直通底盘)
-        self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 1)
+        # 12-02: 视觉避障上线 — 键盘改发 /cmd_vel_raw, 经 yolo_avoid 网关
+        # (深度几何+浏览器YOLO) 审查后转发 /cmd_vel; 网关挂了=watchdog拉起
+        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel_teleop', 10)
+        # 浏览器端 YOLO 检测结果 → yolo_avoid 网关 (bbox+深度图测距 → 拦截判定)
+        self.yolo_pub = self.create_publisher(String, '/yolo_dets', 5)
         self.battery_sub = self.create_subscription(
             UInt16, '/ros_robot_controller/battery', self.on_battery, 1)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, 1)
@@ -120,6 +127,16 @@ class RosBridge(Node):
     # ---- 实时相机画面(图库打开才订阅; RGB 30Hz 900KB/帧, 常订会吃掉单核 10%) ----
     def cam_on(self):
         self.enqueue(self._cam_on_now)
+
+    def ensure_cam_frame(self, timeout=6.0):
+        """确保相机订阅开着并等到一帧, 返回 jpg bytes / None.
+        耗时操作 — 只能在 executor 线程调 (AI chat/vln 取帧前自愈: 用户不必先点「📷 相机」)."""
+        if not self.cam_jpg:
+            self.cam_on()
+            t0 = time.time()
+            while not self.cam_jpg and time.time() - t0 < timeout:
+                time.sleep(0.2)
+        return self.cam_jpg
 
     def cam_off(self):
         self.enqueue(self._cam_off_now)
@@ -340,9 +357,7 @@ MAPS_DIR = '/home/ubuntu/maps'
 SLAM_LOG = '/tmp/slam_web.log'
 ROS_ENV = ('source /opt/ros/humble/setup.bash && '
            'source /home/ubuntu/ros2_ws/install/setup.bash && '
-           # DDS 统一配方(start_robot.sh DDS_ENV 同份): SHM禁用+Discovery Server单播发现
-           'export FASTRTPS_DEFAULT_PROFILES_FILE=/home/ubuntu/diag_tools/udp_only.xml && '
-           'export ROS_DISCOVERY_SERVER=127.0.0.1:11811 && ')
+           'export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp && ')
 
 slam_busy = False      # 正在执行 start/save/stop（页面按钮据此禁用）
 slam_msg = ''          # 最近一次操作结果，推给页面显示
@@ -441,8 +456,7 @@ VSLAM_CLOUD_CACHE = '/tmp/cloud_map_latest.bin'
 # 快照渲染: 读 cloud_sniffer.py 落盘的最新云图, 不碰DDS, 秒出, 任何用户可跑
 RENDER_FILE_CMD = 'python3 /home/ubuntu/diag_tools/render_cloud.py --from-file'
 # DDS兜底: 直订 /cloud_map (root发布, 须sudo+UDP; 时机赌不中会饿死, 仅作快照缺失时兜底)
-RENDER_CMD = ('sudo env FASTRTPS_DEFAULT_PROFILES_FILE=/home/ubuntu/diag_tools/udp_only.xml '
-              'ROS_DISCOVERY_SERVER=127.0.0.1:11811 '
+RENDER_CMD = ('sudo env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp '
               'bash -c "source /opt/ros/humble/setup.bash >/dev/null 2>&1; '
               'source /home/ubuntu/ros2_ws/install/setup.bash >/dev/null 2>&1; '
               'timeout 60 python3 /home/ubuntu/diag_tools/render_cloud.py"')
@@ -662,6 +676,7 @@ def nav_running():
 def svc_state():
     return {'chassis': _pg_cached('controller.launch.py'),
             'lidar': _pg_cached('lidar.launch.py'),
+            'camera': _pg_cached('camera_container'),
             'nav': nav_running(),
             'ekf': _pg_cached('ekf_loc.py'),
             'busy': svc_busy, 'msg': svc_msg}
@@ -805,11 +820,34 @@ def svc_worker(cmd):
         elif cmd == 'stop_nav':
             ok, m = _run_script(['nav-stop'], 60)
             svc_msg = '✓ 导航已停止' if ok else f'✗ 停止失败: {m}'
+        elif cmd == 'start_cam':
+            # 12-02: 独立相机开关 — 不用再绕道图库才能给 AI/避障喂帧
+            if _pg_cached('camera_container'):
+                svc_msg = '✓ 相机已在运行'
+            else:
+                svc_msg = '⏳ 相机冷启动 (USB 硬复位, 约 60 秒)…'; _push_svc()
+                r = subprocess.run(['bash', START_SH, 'camera-heal'],
+                                   capture_output=True, timeout=240)
+                if _pg_cached('camera_container'):
+                    svc_msg = '✓ 相机已启动'
+                else:
+                    svc_msg = '✗ 相机启动异常 — 看服务消息/相机日志, 可重试一次'
+            ros.cam_on()                # JPEG 流订阅 (AI 带相机帧/AI避障都吃这份)
+        elif cmd == 'stop_cam':
+            ros.cam_off()
+            try:
+                os.remove('/tmp/robot_camera_required')
+            except OSError:
+                pass
+            subprocess.run(['bash', '-c',
+                            "sudo pkill -9 -f 'astra[.]launch[.]py'; "
+                            "sudo pkill -9 -f 'camera[_]container'"], timeout=15)
+            svc_msg = '✓ 相机已停止 (省CPU; AI视觉/避障要用时再开)'
         elif cmd == 'reboot_all':
             svc_msg = '⏳ 全部重启中(约1分钟), 页面会自动重连…'; _push_svc()
             # 脱离进程组: 脚本会杀掉本服务, 子进程必须活下来把剩下的启动完
             with open('/tmp/reboot_all.log', 'w') as log:
-                subprocess.Popen(['bash', START_SH, 'all'],
+                subprocess.Popen(['bash', START_SH, 'full'],
                                  stdout=log, stderr=subprocess.STDOUT,
                                  start_new_session=True)
             return                      # 本进程即将被脚本重启, 不走 finally
@@ -1247,7 +1285,7 @@ class WSHandler(tornado.websocket.WebSocketHandler):
                 threading.Thread(target=vslam_worker, args=(cmd,), daemon=True).start()
         elif kind == 'svc':         # 网页服务管理按钮
             cmd = msg.get('cmd')
-            if cmd in ('restart_chassis', 'restart_lidar',
+            if cmd in ('restart_chassis', 'restart_lidar', 'start_cam', 'stop_cam',
                        'start_nav', 'stop_nav', 'reboot_all'):
                 threading.Thread(target=svc_worker, args=(cmd,), daemon=True).start()
         elif kind == 'set_landmark':   # 📌 语义地标: 名字+可选坐标(缺省=当前位姿)
@@ -1284,20 +1322,58 @@ class WSHandler(tornado.websocket.WebSocketHandler):
             on = bool(msg.get('on'))
             threading.Thread(target=ros.cam_on if on else ros.cam_off,
                              daemon=True).start()
+        elif kind == 'avoid':       # 👁 视觉避障开关 (flag文件 + 相机进程拉起)
+            on = bool(msg.get('on'))
+            threading.Thread(target=avoid_worker, args=(on,), daemon=True).start()
+        elif kind == 'avoid_thresh':  # 🎚 拦停距离(毫米) — 写文件, 网关 1s 内热生效
+            try:
+                mm = int(float(msg.get('mm')))
+            except (TypeError, ValueError):
+                return
+            mm = max(150, min(2500, mm))
+            try:
+                with open('/tmp/yolo_avoid_stopmm', 'w') as f:
+                    f.write(str(mm))
+            except OSError:
+                pass
+        elif kind == 'yolo_dets':   # 浏览器端 YOLO 检测 → 网关用深度图测距后拦截
+            try:
+                dets = msg.get('dets', [])
+                m = String()
+                m.data = json.dumps({'dets': dets[:8]})   # 最多 8 目标防刷屏
+                ros.yolo_pub.publish(m)                   # publish 不碰 executor 锁, 直调安全
+            except Exception:
+                pass
+        elif kind == 'vln_start':   # 🧭 VLN 任务: 写指令文件 + 拉起执行器(常驻, 已在跑就只换指令)
+            instruction = str(msg.get('instruction', ''))[:200]
+            if not instruction:
+                return
+            threading.Thread(target=vln_start_worker, args=(instruction,), daemon=True).start()
+        elif kind == 'vln_stop':    # 🧭 中止当前 VLN 任务 (执行器进程保留, 下次免冷启)
+            try:
+                open('/tmp/vln_quit', 'w').close()
+            except OSError:
+                pass
 
     def on_close(self):
         clients.discard(self)
         print(f'[断开] {self.request.remote_ip} (剩{len(clients)}个) → 停车')
-        emergency_stop()
+        # A second browser tab must not stop the first tab's control stream.
+        # Only the final client leaving removes the teleop lease.
         if not clients:
+            emergency_stop()
             ros.dynamic_sub_off()
 
 
 class PageHandler(tornado.web.RequestHandler):
     def get(self):
         # no-store: 页面常改(方向/文案), 浏览器缓存旧版=用户看到的和代码对不上
+        # 直接读文件不走 render: tornado 模板有编译缓存(无 debug 不重载), 改了
+        # index.html 刷新页面也拿旧 JS (12-02 键盘屏蔽修复被它吃掉实锤); 且模板
+        # 转义可能吃 JS 语法 — 同 View3DHandler 的理由
         self.set_header('Cache-Control', 'no-store')
-        self.render('index.html')
+        with open('/home/ubuntu/web_control/index.html', 'rb') as f:
+            self.write(f.read())
 
 
 class View3DHandler(tornado.web.RequestHandler):
@@ -1313,6 +1389,67 @@ class HealthHandler(tornado.web.RequestHandler):
     """GET /health — 看门狗探活端点(轻量, 走 IOLoop; IOLoop 挂死时它超时=触发自愈)"""
     def get(self):
         self.write('ok')
+
+
+# 相机实验台: 刷新链后台进程句柄 (同一时刻只跑一条链)
+CAM_REFRESH = {'proc': None, 'rc': None}
+
+
+class CamPageHandler(tornado.web.RequestHandler):
+    """GET /cam — 相机实验台 (RGB/深度/3D转2D切片/地图叠加)"""
+    def get(self):
+        self.set_header('Cache-Control', 'no-store')
+        with open('/home/ubuntu/web_control/cam.html', 'rb') as f:
+            self.write(f.read())
+        self.set_header('Content-Type', 'text/html; charset=utf-8')
+
+
+class CamDataHandler(tornado.web.RequestHandler):
+    """GET /api/cam_data — 相机实验台数据: 抓帧摘要/内参/车位姿/图片时间戳/刷新状态"""
+    def get(self):
+        out = {'frames': None, 'info': None, 'pose': None, 'files': {}}
+        for name, path in (('frames', '/tmp/cam_data/frames.json'),
+                           ('info', '/tmp/cam_data/camera_info.json'),
+                           ('pose', '/tmp/cam_data/pose.json')):
+            try:
+                out[name] = json.load(open(path))
+            except Exception:
+                pass
+        for key, fn in (('rgb', 'cam_rgb.png'), ('depth', 'cam_depth_colormap.png'),
+                        ('grid', 'cam_grid_body.png'), ('overlay', 'cam_overlay.png')):
+            try:
+                out['files'][key] = int(os.path.getmtime(f'/home/ubuntu/web_control/img/{fn}'))
+            except OSError:
+                out['files'][key] = None
+        running = bool(CAM_REFRESH['proc'] and CAM_REFRESH['proc'].poll() is None)
+        if CAM_REFRESH['proc'] and not running:
+            CAM_REFRESH['rc'] = CAM_REFRESH['proc'].poll()   # 落定退出码 (只在此处写回)
+        out['refresh'] = {'running': running}
+        if not running and CAM_REFRESH['rc'] is not None:
+            out['refresh']['rc'] = CAM_REFRESH['rc']
+        self.set_header('Content-Type', 'application/json; charset=utf-8')
+        self.write(json.dumps(out, ensure_ascii=False))
+
+
+class CamRefreshHandler(tornado.web.RequestHandler):
+    """POST /api/cam_refresh — 重跑 抓帧→3D转2D切片→地图叠加 全链路 (后台, 前端轮询)"""
+    def post(self):
+        if CAM_REFRESH['proc'] and CAM_REFRESH['proc'].poll() is None:
+            self.set_header('Content-Type', 'application/json')
+            self.write(json.dumps({'status': 'busy'}))
+            return
+        cmd = ('export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp; '
+               'source /opt/ros/humble/setup.bash; '
+               'source /home/ubuntu/ros2_ws/install/setup.bash >/dev/null 2>&1; '
+               'python3 /home/ubuntu/diag_tools/cam_grab.py && '
+               'python3 -I /home/ubuntu/diag_tools/depth_to_grid.py && '
+               'python3 /home/ubuntu/diag_tools/map_overlay.py')
+        CAM_REFRESH['proc'] = subprocess.Popen(
+            ['bash', '-c', cmd], stdout=open('/tmp/cam_refresh.log', 'w'),
+            stderr=subprocess.STDOUT)
+        CAM_REFRESH['rc'] = None
+        self.set_header('Content-Type', 'application/json')
+        self.write(json.dumps({'status': 'started'}))
 
 
 class ImagesHandler(tornado.web.RequestHandler):
@@ -1374,6 +1511,99 @@ class MemoryHandler(tornado.web.RequestHandler):
             'pose': None if not pose else {'x': round(pose[0], 3), 'y': round(pose[1], 3),
                                            'yaw_deg': round(math.degrees(pose[2]), 1)},
         }, ensure_ascii=False, indent=1))
+
+
+class AiHandler(tornado.web.RequestHandler):
+    """GET /api/ai  — AI 配置+连通探测+模型列表 一把抓(页面打开时)
+       POST /api/ai — action 分发: save_config / ping / models / chat / vln
+    推理是长阻塞调用(小模型几十秒): 一律 run_in_executor 丢线程池,
+    绝不在 IOLoop 里等 — 否则整个控制台(含开车)一起卡死"""
+
+    async def _run(self, fn):
+        return await tornado.ioloop.IOLoop.current().run_in_executor(None, fn)
+
+    def _json(self, obj, status=200):
+        self.set_status(status)
+        self.set_header('Content-Type', 'application/json; charset=utf-8')
+        self.write(json.dumps(obj, ensure_ascii=False))
+
+    async def get(self):
+        def probe():
+            ping = ai_bridge.ai_ping()
+            models, err = ai_bridge.ai_list_models()
+            return ping, models, err
+        ping, models, err = await self._run(probe)
+        self._json({'config': ai_bridge.ai_get_cfg(), 'ping': ping,
+                    'models': models or [], 'models_error': err})
+
+    async def post(self):
+        try:
+            msg = json.loads(self.request.body)
+        except Exception:
+            self._json({'error': '请求体不是 JSON'}, 400)
+            return
+        action = msg.get('action')
+
+        if action == 'save_config':
+            patch = msg.get('config') or {}
+            r = await self._run(lambda: {'ok': True,
+                                         'config': ai_bridge.ai_save_cfg(patch)})
+
+        elif action == 'ping':
+            r = await self._run(ai_bridge.ai_ping)
+
+        elif action == 'models':
+            def f():
+                ms, err = ai_bridge.ai_list_models()
+                return {'ok': err is None, 'models': ms or [], 'error': err}
+            r = await self._run(f)
+
+        elif action == 'chat':          # 推理测试: 文本 / 可选附相机帧(视觉模型)
+            prompt = str(msg.get('prompt', '')).strip()[:2000]
+            if not prompt:
+                self._json({'ok': False, 'error': 'prompt 为空'}, 400)
+                return
+            model = msg.get('model') or None     # 前端可临时指定, 缺省用配置
+            use_cam = bool(msg.get('use_cam'))
+
+            def f():
+                imgs = None
+                if use_cam:
+                    jpg = ros.ensure_cam_frame()  # 自动开订阅等帧(取不到=相机服务没起/无流)
+                    if not jpg:
+                        return {'ok': False,
+                                'error': '相机无帧 — 到「服务」页签点「📷 相机」开启, 再勾"带相机帧"'}
+                    imgs = [base64.b64encode(jpg).decode('ascii')]
+                return ai_bridge.ai_chat(prompt, images_b64=imgs, model_override=model)
+            r = await self._run(f)
+
+        elif action == 'vln':           # 视觉语言导航决策(预留接口, 先通测试链路)
+            instruction = str(msg.get('instruction', '')).strip()[:200]
+            if not instruction:
+                self._json({'ok': False, 'error': '指令为空'}, 400)
+                return
+
+            def f():
+                jpg = ros.ensure_cam_frame()  # 同 chat: 自动开订阅等帧
+                frame = base64.b64encode(jpg).decode('ascii') if jpg else None
+                pose = ros.pose         # (x, y, yaw) map 坐标系
+                pose_t = None if not pose else (pose[0], pose[1],
+                                                math.degrees(pose[2]))
+                # 双地标源: 网页手记(mem) + 打标器语义库(vln_semantic) — 模型两头都能指
+                lms = dict(mem_load().get('landmarks', {}))
+                for lm in (_load_json_file(SEM_DB) or {}).get('landmarks', []):
+                    nm = lm.get('name', '')
+                    if lm.get('aliases'):
+                        nm += '(' + '/'.join(lm['aliases'][:3]) + ')'
+                    lms.setdefault(nm, {'x': lm.get('x'), 'y': lm.get('y'),
+                                        'note': lm.get('note', '')})
+                return ai_bridge.ai_vln(instruction, frame_b64=frame,
+                                        pose=pose_t, landmarks=lms)
+            r = await self._run(f)
+        else:
+            self._json({'ok': False, 'error': f'未知 action: {action}'}, 400)
+            return
+        self._json(r)
 
 
 class CloudHandler(tornado.web.RequestHandler):
@@ -1515,6 +1745,181 @@ def cam_pusher():
             IO_LOOP.add_callback(_push_all, payload)
 
 
+# ---------- 视觉避障 (yolo_avoid 网关) ----------
+# 网关进程由 start_robot.sh 常驻拉起; 这边只管: 开关 flag + 相机进程 + 状态推送
+# 状态走 /tmp 文件交换 — DDS 挂死时开关与显示仍然可用 (11-16 断流教训)
+AVOID_FLAG = '/tmp/yolo_avoid.on'
+AVOID_STATE_F = '/tmp/yolo_avoid_state.json'
+avoid_msg = ''
+
+
+avoid_busy = threading.Lock()
+
+
+def avoid_worker(on):
+    """开关处理线程: on=拉起相机+订JPEG流; off=删flag(网关10Hz轮询, 即时撤防)
+    互斥锁: 两个 on 并发 = 两个 cam_start 同时折腾 USB = 相机/底盘连环死 (12-02 实测踩雷)"""
+    global avoid_msg
+    if on:
+        if not avoid_busy.acquire(blocking=False):
+            avoid_msg = '⏳ 避障开启进行中, 请勿重复点击'
+            push_avoid()
+            return
+    try:
+        if on:
+            with open(AVOID_FLAG, 'w') as f:
+                f.write('1')
+            avoid_msg = '⏳ 检查相机…'
+            push_avoid()
+            r = subprocess.run(['pgrep', '-f', 'camera_container'],
+                               capture_output=True, timeout=10)
+            if r.returncode != 0:
+                avoid_msg = '⏳ 相机冷启动 (USB 硬复位, 约 60 秒)…'
+                push_avoid()
+                subprocess.run(['bash', START_SH, 'camera-heal'],
+                               capture_output=True, timeout=240)
+            # JPEG 流订阅 (浏览器 YOLO 的输入; 深度流由网关自己订)
+            ros.cam_on()
+            # race 防护: 冷启耗时 60s, 期间用户可能已关掉 (flag 被删) — 别谎报"已开启"
+            if os.path.exists(AVOID_FLAG):
+                avoid_msg = '✓ 视觉避障开启 (深度几何+YOLO, 拦 <0.65m)'
+            else:
+                avoid_msg = '相机已就绪 — 避障在等待中被关闭, 再点一次开关开启'
+        else:
+            try:
+                os.remove(AVOID_FLAG)
+            except OSError:
+                pass
+            avoid_msg = '已关闭 — cmd_vel 全量直通'
+    except Exception as e:
+        avoid_msg = f'✗ 避障开关异常: {e}'
+    finally:
+        if on:
+            avoid_busy.release()
+    push_avoid()
+
+
+def avoid_state():
+    st = {'type': 'avoid', 'on': os.path.exists(AVOID_FLAG), 'msg': avoid_msg}
+    try:
+        with open(AVOID_STATE_F) as f:
+            st.update(json.load(f))
+    except Exception:
+        pass
+    return st
+
+
+def push_avoid():
+    if IO_LOOP is not None:
+        IO_LOOP.add_callback(_push_all, json.dumps(avoid_state()))
+
+
+def avoid_pusher():
+    """0.5s 轮询网关状态文件, 变化才推 (拦停/放行即时可见)"""
+    while IO_LOOP is None:
+        time.sleep(0.05)
+    last = None
+    while True:
+        time.sleep(0.5)
+        try:
+            j = json.dumps(avoid_state())
+            if j != last:
+                IO_LOOP.add_callback(_push_all, j)
+                last = j
+        except Exception:
+            pass
+
+
+# ---------- VLN (决策执行器) + 语义打标 + YOLO 地图标点 ----------
+# 三者状态全走 /tmp 文件交换 (DDS 挂了照样可见), 1s 轮询变化才推
+VLN_STATE_F = '/tmp/vln_state.json'
+LABELER_STATE_F = '/tmp/labeler_state.json'
+MARKS_F = '/tmp/yolo_map_marks.json'
+SEM_DB = '/home/ubuntu/vln_semantic/semantic_landmarks.json'
+VLN_AGENT_CMD = ['setsid', 'python3', '/home/ubuntu/diag_tools/vln_agent.py']
+
+
+def proc_alive(pat):
+    try:
+        return subprocess.run(['pgrep', '-f', pat],
+                              capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def _load_json_file(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def vln_start_worker(instruction):
+    """执行器没跑就先拉起(带 DDS 配方), 等它就绪后再写指令 — 顺序不能反:
+    执行器启动时不清指令文件, 但先写后拉会在拉起前留下窗口(旧执行器删过/新执行器读到陈旧 t)"""
+    if not proc_alive('vln_agent[.]py'):
+        try:
+            try:
+                os.remove('/tmp/vln_quit')
+            except OSError:
+                pass
+            env = dict(os.environ)
+            env['RMW_IMPLEMENTATION'] = 'rmw_cyclonedds_cpp'
+            with open('/tmp/vln_agent.log', 'ab', 0) as lg:
+                subprocess.Popen(VLN_AGENT_CMD, stdout=lg, stderr=subprocess.STDOUT,
+                                 env=env, start_new_session=True)
+            print('[vln] 执行器进程已拉起, 等待就绪…', flush=True)
+            for _ in range(25):          # 最多等 10s: 状态文件出现=主循环已转起来
+                time.sleep(0.4)
+                if os.path.exists(VLN_STATE_F):
+                    break
+        except Exception as e:
+            print(f'[vln] 执行器拉起失败: {e}', flush=True)
+    cmd = {'instruction': instruction, 't': time.time()}
+    try:
+        with open('/tmp/vln_cmd.json.tmp', 'w') as f:
+            json.dump(cmd, f, ensure_ascii=False)
+        os.replace('/tmp/vln_cmd.json.tmp', '/tmp/vln_cmd.json')
+    except Exception as e:
+        print(f'[vln] 指令写入失败: {e}', flush=True)
+
+
+def vln_state():
+    st = _load_json_file(VLN_STATE_F) or {
+        'phase': 'idle', 'instruction': None, 'round': 0,
+        'log': [], 'result': None,
+        'agent_alive': proc_alive('vln_agent[.]py')}
+    st['agent_alive'] = proc_alive('vln_agent[.]py')
+    st['labeler'] = _load_json_file(LABELER_STATE_F) or {'running': False}
+    st['labeler_alive'] = proc_alive('semantic_labeler[.]py')
+    st['capture_alive'] = proc_alive('semantic_capture[.]py')
+    st['proj'] = _load_json_file('/tmp/yolo_proj_state.json') or {}
+    marks = _load_json_file(MARKS_F)
+    st['marks'] = (marks or {}).get('marks', [])
+    st['sem_lms'] = ( _load_json_file(SEM_DB) or {}).get('landmarks', [])
+    st['type'] = 'vln'
+    return st
+
+
+def vln_pusher():
+    """1s 轮询 VLN/打标/标点状态, 变化才推"""
+    while IO_LOOP is None:
+        time.sleep(0.05)
+    last = None
+    n = 0
+    while True:
+        time.sleep(1.0)
+        try:
+            n += 1
+            j = json.dumps(vln_state(), ensure_ascii=False)
+            if j != last or n % 30 == 0:     # 兜底 30s 强推一次 (进程存活位会变)
+                IO_LOOP.add_callback(_push_all, j)
+                last = j
+        except Exception:
+            pass
+
+
 
 
 def map_pusher():
@@ -1611,18 +2016,25 @@ def local_ips():
 
 
 def spin_forever(node):
-    """抗崩 spin: dynamic_sub_off() 从别的线程销毁订阅时会跟 spin 撞车
-    (InvalidHandle: cannot use Destroyable), rclpy.spin 一次抛异常线程就死,
-    之后电量/odom/地图显示全冻结(键盘不受影响)。这里换新 executor 重试。"""
-    while rclpy.ok():
-        ex = rclpy.executors.SingleThreadedExecutor()
-        ex.add_node(node)
-        try:
-            ex.spin()
-        except Exception:
-            import traceback
-            traceback.print_exc()
-        time.sleep(0.5)
+    """Run one executor and recover individual callback failures.
+
+    Recreating executors after every exception can leave the node associated
+    with the previous executor, which turns the recovery path into another
+    deadlock. ``spin_once`` keeps ownership stable and lets the loop continue.
+    """
+    ex = rclpy.executors.SingleThreadedExecutor()
+    ex.add_node(node)
+    try:
+        while rclpy.ok():
+            try:
+                ex.spin_once(timeout_sec=1.0)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                time.sleep(0.2)
+    finally:
+        ex.remove_node(node)
+        ex.shutdown()
 
 
 def main():
@@ -1641,6 +2053,8 @@ def main():
     threading.Thread(target=status_pusher, daemon=True).start()
     threading.Thread(target=map_pusher, daemon=True).start()
     threading.Thread(target=cam_pusher, daemon=True).start()
+    threading.Thread(target=avoid_pusher, daemon=True).start()
+    threading.Thread(target=vln_pusher, daemon=True).start()
 
     app = tornado.web.Application([
         (r'/', PageHandler),
@@ -1648,7 +2062,11 @@ def main():
         (r'/api/images', ImagesHandler),
         (r'/api/cloud', CloudHandler),
         (r'/api/memory', MemoryHandler),
+        (r'/api/ai', AiHandler),
         (r'/3d', View3DHandler),
+        (r'/cam', CamPageHandler),
+        (r'/api/cam_data', CamDataHandler),
+        (r'/api/cam_refresh', CamRefreshHandler),
         (r'/health', HealthHandler),
         # 诊断图/截图直供浏览器 (http://<车IP>:8090/img/xxx.png)
         (r'/img/(.*)', tornado.web.StaticFileHandler,

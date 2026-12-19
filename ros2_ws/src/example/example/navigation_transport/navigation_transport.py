@@ -12,7 +12,8 @@ from std_srvs.srv import Trigger
 from rclpy.duration import Duration
 from interfaces.srv import SetPose2D
 from geometry_msgs.msg import PoseStamped
-from rcl_interfaces.srv import GetParameters
+from rcl_interfaces.srv import GetParameters, SetParametersAtomically
+from rclpy.parameter import Parameter
 from rclpy.executors import MultiThreadedExecutor
 from visualization_msgs.msg import Marker, MarkerArray
 from rclpy.callback_groups import ReentrantCallbackGroup

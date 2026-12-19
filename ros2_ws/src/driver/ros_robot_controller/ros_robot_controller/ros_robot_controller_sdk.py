@@ -96,6 +96,9 @@ class Board:
 
     def __init__(self, device="/dev/rrc", baudrate=1000000, timeout=5):
         self.enable_recv = False
+        self._stop_event = threading.Event()
+        self._write_lock = threading.Lock()
+        self._recv_thread = None
         self.frame = []
         self.recv_count = 0
 
@@ -344,15 +347,18 @@ class Board:
         # 11-14 补丁: 串口写方向保护(与 recv_task/get_* 兜底同款). 原版裸 write,
         # USB 瞬断/重枚举时 Errno5 直接抛出杀死调用线程(pub_callback死=电机指令
         # 全停/进程退出) — 症状"按键控制不了车". 短暂重试+限流, 别让一帧指令杀进程.
-        for attempt in range(5):
-            try:
-                self.port.write(buf)
-                return
-            except Exception as e:
-                if attempt == 4:
-                    print(f'[sdk] 写串口连续失败, 丢弃本帧: {e}')
+        with self._write_lock:
+            for attempt in range(5):
+                try:
+                    if not self.port.is_open:
+                        return
+                    self.port.write(buf)
                     return
-                time.sleep(0.05)
+                except Exception as e:
+                    if attempt == 4:
+                        print(f'[sdk] 写串口连续失败, 丢弃本帧: {e}')
+                        return
+                    time.sleep(0.05)
 
     def set_led(self, on_time, off_time, repeat=1, led_id=1):
         on_time = int(on_time*1000)
@@ -384,9 +390,12 @@ class Board:
     def pwm_servo_read_and_unpack(self, servo_id, cmd, unpack):
         with self.servo_read_lock:
             self.buf_write(PacketFunction.PACKET_FUNC_PWM_SERVO, [cmd, servo_id])
-            data = self.pwm_servo_queue.get(block=True, timeout=1)
-            servo_id, cmd, info = struct.unpack(unpack, data)
-            return info
+            try:
+                data = self.pwm_servo_queue.get(block=True, timeout=1)
+                servo_id, cmd, info = struct.unpack(unpack, data)
+                return info
+            except (queue.Empty, struct.error):
+                return None
 
     def pwm_servo_read_offset(self, servo_id):
         return self.pwm_servo_read_and_unpack(servo_id, 0x09, "<BBb")
@@ -447,10 +456,13 @@ class Board:
     def bus_servo_read_and_unpack(self, servo_id, cmd, unpack):
         with self.servo_read_lock:
             self.buf_write(PacketFunction.PACKET_FUNC_BUS_SERVO, [cmd, servo_id])
-            data = self.bus_servo_queue.get(block=True, timeout=1)
-            servo_id, cmd, success, *info = struct.unpack(unpack, data)
-            if success == 0:
-                return info
+            try:
+                data = self.bus_servo_queue.get(block=True, timeout=1)
+                servo_id, cmd, success, *info = struct.unpack(unpack, data)
+                if success == 0:
+                    return info
+            except (queue.Empty, struct.error):
+                return None
 
     def bus_servo_read_id(self, servo_id=254):
         return self.bus_servo_read_and_unpack(servo_id, 0x12, "<BBbB")
@@ -480,11 +492,26 @@ class Board:
         return self.bus_servo_read_and_unpack(servo_id, 0x0D, "<BBbb")
 
     def enable_reception(self):
+        if self.enable_recv:
+            return
         self.enable_recv = True
-        threading.Thread(target=self.recv_task, daemon=True).start()
+        self._stop_event.clear()
+        self._recv_thread = threading.Thread(target=self.recv_task, name='board-recv', daemon=True)
+        self._recv_thread.start()
+
+    def close(self):
+        self.enable_recv = False
+        self._stop_event.set()
+        try:
+            if self.port.is_open:
+                self.port.close()
+        except Exception:
+            pass
+        if self._recv_thread and self._recv_thread.is_alive():
+            self._recv_thread.join(timeout=0.5)
 
     def recv_task(self):
-        while self.enable_recv:
+        while self.enable_recv and not self._stop_event.is_set():
             try:
                 recv_data = self.port.read()
             except Exception:
@@ -492,7 +519,8 @@ class Board:
                 # "device reports readiness but returned no data"
                 # 原版这里直接杀死线程 → imu/battery/joy/sbus 永久断供
                 # (电机命令走发送方向不受影响, 极具迷惑性)
-                time.sleep(0.05)
+                if self._stop_event.wait(0.05):
+                    break
                 continue
             if recv_data:
                 for dat in recv_data:
@@ -540,7 +568,6 @@ class Board:
                             print("校验失败")
                         self.state = PacketControllerState.PACKET_CONTROLLER_STATE_STARTBYTE1
                         continue
-        self.port.close()
         print("END...")
 
 def bus_servo_test(board):

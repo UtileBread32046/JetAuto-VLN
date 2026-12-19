@@ -10,7 +10,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction, TimerAction, OpaqueFunction
 
 def launch_setup(context):
-    compiled = os.environ['need_compile']
+    compiled = os.environ.get('need_compile', 'True').strip().lower() in ('1', 'true', 'yes')
     namespace = LaunchConfiguration('namespace', default='')
     use_namespace = LaunchConfiguration('use_namespace', default='false').perform(context)
     use_sim_time = LaunchConfiguration('use_sim_time', default='false')
@@ -31,7 +31,7 @@ def launch_setup(context):
     imu_frame_arg = DeclareLaunchArgument('imu_frame', default_value=imu_frame)
     frame_prefix_arg = DeclareLaunchArgument('frame_prefix', default_value=frame_prefix)
 
-    if compiled == 'True':
+    if compiled:
         peripherals_package_path = get_package_share_directory('peripherals')
         controller_package_path = get_package_share_directory('controller')
         servo_controller_package_path = get_package_share_directory('servo_controller')
@@ -86,6 +86,13 @@ def launch_setup(context):
         }.items()
     )
 
+    cmd_vel_mux_node = Node(
+        package='controller',
+        executable='cmd_vel_mux',
+        name='cmd_vel_mux',
+        output='screen',
+    )
+
     return [
         namespace_arg,
         use_namespace_arg,
@@ -99,6 +106,7 @@ def launch_setup(context):
         imu_filter_launch,
         odom_publisher_launch,
         ekf_filter_node,
+        cmd_vel_mux_node,
         servo_controller_launch,
     ]
 

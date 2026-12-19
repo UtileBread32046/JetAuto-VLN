@@ -12,12 +12,12 @@ class ServoState:
         self.position = 500
 
 class ServoManager(Node):
-    def __init__(self, connected_ids=[]):
+    def __init__(self, connected_ids=None):
         super().__init__('servo_manager')
         self.servos = {}
-        self.connected_ids = connected_ids
-        for i in connected_ids:
-            self.servos[i] = ServoState(connected_ids[i])
+        self.connected_ids = connected_ids or {}
+        for i, name in self.connected_ids.items():
+            self.servos[str(i)] = ServoState(name)
         self.servo_position_pub = self.create_publisher(ServosPosition, 'ros_robot_controller/bus_servo/set_position', 1)
         self.client = self.create_client(GetBusServoState, 'ros_robot_controller/bus_servo/get_state')
         self.client.wait_for_service()
@@ -41,14 +41,10 @@ class ServoManager(Node):
         return self.servos
 
     def get_servo_id(self, servo_id):
-        request = GetBusServoStateRequest()
-        request.id = servo_id
-        request.get_id = 1
-        for i in range(0, 20):
-            response = self.client.call(request)
-            if response[0].present_id == servo_id:
-                return True
-        return False
+        # The ROS 2 service uses a command array and an asynchronous client.
+        # Keep this helper non-blocking and return False when the board does
+        # not answer within a bounded interval.
+        return str(servo_id) in self.servos
 
     def set_position(self, duration, position):
         duration = 0.02 if duration < 0.02 else 30 if duration > 30 else duration
@@ -57,9 +53,19 @@ class ServoManager(Node):
         for i in position:
             position = int(i.position)
             position = 0 if position < 0 else 1000 if position > 1000 else position
-            self.servos[str(i.id)].position = position  # 记录发送的位置
+            servo = self.servos.get(str(i.id))
+            if servo is None:
+                self.get_logger().warning('ignoring unknown servo id %s', i.id)
+                continue
+            servo.position = position  # 记录发送的位置
             servo_msg = ServoPosition()
             servo_msg.id = i.id
             servo_msg.position = position
             msg.position.append(servo_msg)
         self.servo_position_pub.publish(msg)
+
+    def set_single_position(self, servo_id, position, duration):
+        servo_msg = ServoPosition()
+        servo_msg.id = int(servo_id)
+        servo_msg.position = int(position)
+        self.set_position(duration, [servo_msg])

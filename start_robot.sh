@@ -1,12 +1,14 @@
 #!/bin/bash
 # =============================================================
-# JetAuto 一键启动脚本  (2026-11-12, Claude 整理)
+# JetAuto 一键启动脚本  (single-owner runtime)
 # 用法:
 #   ~/start_robot.sh          全量启动(自动先停旧进程): 底盘+雷达+网页
 #   ~/start_robot.sh nav      全量启动后, 再起导航(EKF定位, 自动全局搜位姿)
-#   ~/start_robot.sh stop     全停 + 清理 FastDDS SHM
+#   ~/start_robot.sh stop     全停并清理残留进程
 #   ~/start_robot.sh status   查看各服务/传感器健康状态
 #   ~/start_robot.sh lidar-heal   雷达专救(USB断电重插+重试)
+#   ~/start_robot.sh camera-heal  相机专救(真实话题探针+USB冷重启)
+#   ~/start_robot.sh supervisor   单一健康看护(只允许一个实例)
 # 重启机器人后只需:  ~/start_robot.sh   然后开 http://<车IP>:8090
 # =============================================================
 set -u
@@ -15,24 +17,19 @@ set -u
 MAP=/home/ubuntu/maps/main_map.yaml
 LOGDIR=/tmp
 ROS_SETUP='source /opt/ros/humble/setup.bash; source /home/ubuntu/ros2_ws/install/setup.bash'
-# DDS 配方(全链统一, 必须同一份): SHM域已坏→纯UDP; 组播发现在本机不可靠
-# (11-14实锤: rtabmap新参与者7分钟入不了图, 谁起谁中奖)→Discovery Server单播确定发现.
-# 所有 DDS 进程(相机/桥/rtabmap/底盘/雷达/web/CLI诊断)都必须带同一份 DDS_ENV,
-# 缺环=那个进程跟别人互相看不见.
-# 11-27 迁移 CycloneDDS (默认配置, 0.10.4 验证 node 创建/数据流 OK):
-#   纯UDP无SHM(绕开SHM域坏损) + 组播发现(discovery server 退役 — 长跑1-2天劣化实锤)
-# 失败尝试存档: diag_tools/cyclonedds_fix.xml(NetworkInterface priority 属性 0.10.4 不兼容)
+# ROS 2 统一使用 CycloneDDS。所有子进程继承同一个 RMW，避免混用中间件。
 RMW_IMPL='RMW_IMPLEMENTATION=rmw_cyclonedds_cpp'
-DDS_UDP='FASTRTPS_DEFAULT_PROFILES_FILE=/home/ubuntu/diag_tools/udp_only.xml'
 DDS_ENV="$RMW_IMPL"
+# Hardware quarantine: motor ID 1 is confirmed failed. Keep it at zero at both
+# the kinematics boundary and the serial-controller boundary until replacement.
+DISABLED_MOTOR_IDS='DISABLED_MOTOR_IDS=1'
 C_GREEN=$'\e[32m'; C_RED=$'\e[31m'; C_YEL=$'\e[33m'; C_OFF=$'\e[0m'
 log()  { echo "${C_GREEN}[*]${C_OFF} $*"; }
 warn() { echo "${C_YEL}[!]${C_OFF} $*"; }
 err()  { echo "${C_RED}[✗]${C_OFF} $*"; }
 
 # ---------- 进程工具 ----------
-# pgrep/pkill 自匹配陷阱: 从交互shell调用时, 祖先zsh的命令行里含模式文本会被误匹配
-# (误杀自身shell=exit 144 / 状态误报)。一律走 pids_of 排除 $$ 和 $PPID
+# 进程匹配统一排除当前脚本和直接父进程，避免误杀启动器。
 pids_of() {
     pgrep -f "$1" 2>/dev/null | while read -r pid; do
         [ "$pid" = "$$" ] && continue
@@ -42,64 +39,45 @@ pids_of() {
 }
 alive()   { [ -n "$(pids_of "$1")" ]; }
 
-dds_port_up() {
-    # 11811 = 0x2E23 (别再算错: 46*256+35); /proc/net/udp 是内核接口, 容器里无 ss/netstat 也能用
-    awk '$2 ~ /:2E23$/' /proc/net/udp 2>/dev/null | command grep -q .
-}
-
-ensure_ddsserver() {
-  # 11-27 Cyclone迁移: 无需 discovery server (组播发现), 空操作
-  return 0
-}
-ensure_ddsserver_disabled() {
-    # Discovery Server: 集中式单播发现, 超轻量(CPU≈0)常驻.
-    # 存在性检测只认端口(/proc/net/udp) — 进程名匹配已被含相同文本的旁路shell
-    # 骗过两次(裸串和[f]方括号各一次), 不可靠.
-    dds_port_up && return 0
-    log "起 DDS Discovery Server (:11811)..."
-    # 套 bash+source: sudo env_reset 会清 PATH, 裸调 fastdds 找不到(11-14 实锤);
-    # server 自身不喂 ROS_DISCOVERY_SERVER(它就是 server, 别去连自己), 只用 $DDS_UDP
-    nohup sudo env $DDS_UDP bash -c \
-        "$ROS_SETUP >/dev/null 2>&1 && exec fastdds discovery -i 0 -l 0.0.0.0 -p 11811" \  # 11-21 plan9: 127.0.0.1→0.0.0.0 供 PC 跨机接入(回滚: 去 .bak-21-dds)
-        > $LOGDIR/dds_server.log 2>&1 &
-    local t0=$(date +%s)
-    until dds_port_up || [ $(( $(date +%s) - t0 )) -gt 10 ]; do sleep 1; done
-    dds_port_up || { err "DDS Server 没起来, 看 $LOGDIR/dds_server.log"; return 1; }
-}
-
-stop_ddsserver() {
-    # fastdds CLI 是包装器, exec 后真身 cmdline=fast-discovery-server(不含'fastdds'子串)
-    # — 按 fastdds 模式 pgrep 永远匹配不到它(11-14 实锤)
-    for p in $(pids_of '[f]ast-discovery-server'); do sudo kill "$p" 2>/dev/null; done
+ensure_ros_environment() {
+    # 当前架构不需要 Discovery Server。保留这个门函数只为让启动流程显式表达环境边界。
+    return 0
 }
 
 stop_pattern() {  # 优雅停 -> 强杀
     local pat="$1" p
-    for p in $(pids_of "$pat"); do kill -INT "$p" 2>/dev/null; done
+    for p in $(pids_of "$pat"); do
+        kill -INT "$p" 2>/dev/null || sudo kill -INT "$p" 2>/dev/null || true
+    done
     for i in $(seq 1 6); do alive "$pat" || return 0; sleep 1; done
-    for p in $(pids_of "$pat"); do kill -TERM "$p" 2>/dev/null; done; sleep 2
+    for p in $(pids_of "$pat"); do
+        kill -TERM "$p" 2>/dev/null || sudo kill -TERM "$p" 2>/dev/null || true
+    done; sleep 2
     alive "$pat" || return 0
     warn "  $pat 仍未退, 强杀"
-    for p in $(pids_of "$pat"); do kill -9 "$p" 2>/dev/null; done; sleep 2
+    for p in $(pids_of "$pat"); do
+        kill -9 "$p" 2>/dev/null || sudo kill -9 "$p" 2>/dev/null || true
+    done; sleep 2
 }
 
-ROS_PROCS='ros2 launch|component_container|sllidar_node|laser_filters|ekf_filter_node|ros_robot_controller|odom_publisher|servo_controller|robot_state_publisher|joint_state_publisher|imu_calib|imu_filter|complementary_filter|ekf_loc|info_bridge|tf_fresh|cloud_sniffer|rtabmap|sync_slam_toolbox|async_slam_toolbox|controller_server|planner_server|bt_navigator|behavior_server|velocity_smoother|smoother_server|waypoint_follower|nav2_map_server|map_server|amcl'
+ROS_PROCS='ros2 launch|component_container|sllidar_node|laser_filters|ekf_filter_node|ros_robot_controller|odom_publisher|cmd_vel_mux|servo_controller|robot_state_publisher|joint_state_publisher|imu_calib|imu_filter|complementary_filter|ekf_loc|info_bridge|tf_fresh|cloud_sniffer|rtabmap|sync_slam_toolbox|async_slam_toolbox|controller_server|planner_server|bt_navigator|behavior_server|velocity_smoother|smoother_server|waypoint_follower|nav2_map_server|map_server|amcl'
 
-clean_shm() {
+clean_legacy_fastrtps_artifacts() {
     local n
     n=$(ls /dev/shm/ 2>/dev/null | command grep -c fastrtps)
     if [ "$n" -gt 0 ]; then
         rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps* 2>/dev/null
-        log "FastDDS SHM 清理 ${n} 段"
+        log "清理历史 FastDDS 残留 ${n} 段（当前运行不使用）"
     fi
 }
 
 stop_all() {
     log "停止全部服务 (优雅→强杀)..."
-    # 11-26 迁移 CycloneDDS: 不再使用 discovery server (长跑劣化根治)
-    # fastdds discovery 进程随全量清理一并移除 (退役)
-    stop_pattern 'fastdds discovery'   # Cyclone迁移: discovery server 退役
+    # 只清理历史遗留进程，当前启动链不创建这些进程。
     stop_pattern 'robot_watchdog\.sh'
+    stop_pattern 'chassis_watchdog\.sh'
+    stop_pattern 'web_watchdog\.sh'
+    stop_pattern 'dds_watchdog\.sh'
     stop_pattern 'server\.py'
     stop_pattern 'ekf_loc\.py'
     stop_pattern 'nav_ekf\.launch\.py'
@@ -108,19 +86,21 @@ stop_all() {
     stop_pattern 'controller\.launch\.py'
     # 扫尾: 上面没覆盖到的孤儿节点
     # sudo 必须带: 相机/桥/rtabmap 全是 root 属主, ubuntu 直接 kill 无效且错误被吞
-    # (11-15 run11 实锤: 16个root孤儿一个没死, "仍有进程残留"还继续往下走)
+    # 所有残留节点必须清理成功后再继续。
     local leftovers
     leftovers=$(pids_of "$ROS_PROCS" || true)
     if [ -n "${leftovers// /}" ]; then
         warn "发现孤儿节点, 清理: $(echo $leftovers | tr '\n' ' ')"
         echo "$leftovers" | xargs -r sudo kill -9 2>/dev/null; sleep 2
     fi
-    if pgrep -f "$ROS_PROCS" >/dev/null 2>&1; then
-        err "仍有进程残留, 请检查: $(pgrep -af "$ROS_PROCS" | head -5)"
+    local remaining
+    remaining=$(pids_of "$ROS_PROCS" || true)
+    if [ -n "${remaining// /}" ]; then
+        err "仍有进程残留, 请检查: $(ps -o pid=,args= -p $(echo "$remaining" | tr '\n' ' ') 2>/dev/null | head -5)"
     else
         log "全部进程已停"
     fi
-    clean_shm
+    clean_legacy_fastrtps_artifacts
 }
 
 # ---------- USB / 设备 ----------
@@ -235,20 +215,42 @@ PYEOF
 
 check_topic() {  # $1=odom|scan|battery $2=超时秒
     # 必须同 DDS_ENV: 探针是 CLIENT 参与者, 裸跑=组播域里探 CLIENT 域话题=永远探不到
-    timeout "$2" env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1; exec python3 /tmp/.robot_check.py $1 ${1} $2" >/dev/null 2>&1
+    # DDS 首次发现和 Python 导入都可能占用数秒，给探针一个额外启动窗口，
+    # 否则 status 会把短暂发现延迟误报成传感器死机。
+    local probe_timeout=$(( $2 + 8 ))
+    timeout "$probe_timeout" env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1; exec python3 /tmp/.robot_check.py $1 ${1} $2" >/dev/null 2>&1
+}
+
+
+camera_topics_ok() {
+    local probe=/tmp/.camera_check.py
+    cat >"$probe" <<'PYEOF'
+import rclpy, sys, time
+from sensor_msgs.msg import Image, CameraInfo
+from rclpy.qos import qos_profile_sensor_data
+rclpy.init()
+n = rclpy.create_node('camera_health_probe')
+counts = {'rgb': 0, 'depth': 0, 'info': 0}
+n.create_subscription(Image, '/depth_cam/rgb/image_raw', lambda m: counts.__setitem__('rgb', counts['rgb'] + 1), qos_profile_sensor_data)
+n.create_subscription(Image, '/depth_cam/depth/image_raw', lambda m: counts.__setitem__('depth', counts['depth'] + 1), qos_profile_sensor_data)
+n.create_subscription(CameraInfo, '/depth_cam/rgb/camera_info', lambda m: counts.__setitem__('info', counts['info'] + 1), qos_profile_sensor_data)
+t0 = time.time()
+while time.time() - t0 < 7 and min(counts.values()) < 3:
+    rclpy.spin_once(n, timeout_sec=0.2)
+n.destroy_node()
+rclpy.shutdown()
+sys.exit(0 if min(counts.values()) >= 3 else 1)
+PYEOF
+    timeout 15 env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1; exec python3 $probe" >/dev/null 2>&1
 }
 
 # ---------- 启动 ----------
 start_chassis() {
-    ensure_ddsserver || return 1
+    ensure_ros_environment || return 1
     # 全车统一看护幂等拉起: odom断流/IMU死/web挂死/DDS膨胀/USB挂起回归, 全归它管
     # 必须用 alive()(判断输出)而非 pids_of 返回码: pgrep|while 管道恒 return 0,
-    # `! pids_of` 恒 false → 拉起分支从未执行过(chassis_watchdog 从未上线的根因, 11-15 实锤)
-    if ! alive '[r]obot_watchdog\.sh'; then
-        setsid nohup bash /home/ubuntu/diag_tools/robot_watchdog.sh > /dev/null 2>&1 &
-    fi
     log "启动底盘 (controller.launch)..."
-    nohup env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && \
+    setsid nohup env $DDS_ENV $DISABLED_MOTOR_IDS bash -c "$ROS_SETUP >/dev/null 2>&1 && \
         need_compile=False LIDAR_TYPE=A1 MACHINE_TYPE=JetAuto DEPTH_CAMERA_TYPE=AstraPlus \
         ros2 launch controller controller.launch.py" > $LOGDIR/chassis.log 2>&1 &
     # 冷启动含 IMU 标定, 全链就绪要 30~45s — 10s 假死是误报, 循环等到 60s
@@ -273,11 +275,11 @@ start_chassis() {
 }
 
 start_lidar() {
-    ensure_ddsserver || return 1
+    ensure_ros_environment || return 1
     local i
     for i in 1 2 3; do
         log "启动雷达 (第${i}次)..."
-        nohup env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && \
+        setsid nohup env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && \
             need_compile=False LIDAR_TYPE=A1 \
             ros2 launch peripherals lidar.launch.py" > $LOGDIR/lidar.log 2>&1 &
         sleep 9
@@ -296,17 +298,11 @@ start_lidar() {
 }
 
 start_web() {
-    ensure_ddsserver || return 1
+    ensure_ros_environment || return 1
     log "启动网页控制 (:8090)..."
     cd /home/ubuntu/web_control
-    # 看护幂等拉起(与 start_chassis 同一个 robot_watchdog; alive() 判断, 见 start_chassis 注释)
-    if ! alive '[r]obot_watchdog\.sh'; then
-        setsid nohup bash /home/ubuntu/diag_tools/robot_watchdog.sh > /dev/null 2>&1 &
-    fi
-    # 11-25 修: server 必须**自带 ROS 环境** — 开机钩子/看护/任意调用方都可能没有
-    # 继承环境, rclpy 缺失时 server 起来即崩 (ModuleNotFoundError, 11-25 实锤).
     # web.log 改覆盖写: 追加模式下 grep '已启动' 会命中历史残行 → 假"网页 OK".
-    env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && \
+    setsid nohup env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && \
         exec python3 server.py" > $LOGDIR/web.log 2>&1 &
     local tw=0
     until command grep -q '已启动' $LOGDIR/web.log 2>/dev/null || [ $tw -ge 15 ]; do sleep 1; tw=$((tw+1)); done
@@ -320,22 +316,40 @@ start_web() {
     fi
 }
 
+start_supervisor() {
+    if alive 'diag_tools/robot_supervisor[.]sh'; then
+        log "健康看护已运行"
+        return 0
+    fi
+    log "启动单一健康看护"
+    setsid nohup env "$RMW_IMPL" bash /home/ubuntu/diag_tools/robot_supervisor.sh > /tmp/robot_supervisor.log 2>&1 &
+}
+
+stop_supervisor() {
+    # 全量重启前必须先停看护, 否则它会在网页/雷达/底盘清理的间隙抢先拉起一套,
+    # 造成 8090 端口冲突或重复 ROS 驱动. 仅匹配独立 supervisor 壳进程.
+    local p
+    for p in $(pgrep -f '^bash /home/ubuntu/diag_tools/robot_supervisor[.]sh$' 2>/dev/null || true); do
+        sudo kill -TERM "$p" 2>/dev/null || true
+    done
+    sleep 1
+    for p in $(pgrep -f '^bash /home/ubuntu/diag_tools/robot_supervisor[.]sh$' 2>/dev/null || true); do
+        sudo kill -KILL "$p" 2>/dev/null || true
+    done
+}
+
 start_nav() {
     if [ ! -f "$MAP" ]; then err "地图不存在: $MAP"; return 1; fi
-    ensure_ddsserver || return 1
+    ensure_ros_environment || return 1
     # 3D建图结束后相机保持热态; 导航吃CPU, 顺手杀掉腾资源
     for p in $(pids_of 'astra.launch.py|camera_container'); do sudo kill -9 $p 2>/dev/null; done
     log "启动导航栈 (无AMCL, 全独立进程版, 不含自动定位)..."
-    # 11-20 换 nav_standalone.launch.py: 组件 container 版两路 LoadComposableNodes
     # 并发竞态在 Nano 上随缘卡死 (6 轮 3 成 3 败), 独立进程无此病
     nohup env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && \
         need_compile=False \
         ros2 launch /home/ubuntu/diag_tools/nav_standalone.launch.py map:=$MAP" > $LOGDIR/nav_ekf.log 2>&1 &
-    # 11-23 移除自动全局定位: 本房间结构重复+雷达倒装, global_loc 穷举多解歧义,
-    # 锁错位姿 → EKF 漂移 → 用户看到"地图飘逸" (11-20/23 多轮实锤).
     # 改人工校准: 网页地图「📍校准位置」点车位拖朝向 → set_pose → nav-loc 起 EKF.
     # 就绪判定只看 localization 组 (map_server, 不等TF); navigation 组等 TF
-    # (校准后) 自动完成 activate — costmap 的等待循环会一直挂到 TF 就位 (11-20 实测).
     local tw=0
     until command grep -aq 'lifecycle_manager_localization.*Managed nodes are active' $LOGDIR/nav_ekf.log 2>/dev/null || [ $tw -ge 60 ]; do
         sleep 3; tw=$((tw+3))
@@ -350,9 +364,19 @@ show_status() {
     local c=0
     echo "════════ JetAuto 服务状态 ════════"
     for item in "底盘:controller.launch.py" "雷达:lidar.launch.py" "网页:server\.py" \
-                "导航:nav_ekf.launch.py" "定位:ekf_loc\.py" "建图:slam_base.launch.py"; do
+                "导航:nav_standalone.launch.py|nav2_" "定位:ekf_loc\.py" "建图:rtabmap_slam/rtabmap|slam_base.launch.py"; do
         local name="${item%%:*}" pat="${item#*:}"
-        if alive "$pat"; then echo "  ${C_GREEN}●${C_OFF} $name 运行中"; else echo "  ${C_RED}○${C_OFF} $name 未运行"; fi
+        if [ "$name" = "网页" ]; then
+            if alive "$pat" && curl -fsS --max-time 2 http://127.0.0.1:8090/health >/dev/null 2>&1; then
+                echo "  ${C_GREEN}●${C_OFF} $name 运行中"
+            else
+                echo "  ${C_RED}○${C_OFF} $name 未运行或无响应"
+            fi
+        elif alive "$pat"; then
+            echo "  ${C_GREEN}●${C_OFF} $name 运行中"
+        else
+            echo "  ${C_RED}○${C_OFF} $name 未运行"
+        fi
     done
     echo "────────────────────────────────"
     if alive 'controller.launch.py'; then
@@ -362,6 +386,9 @@ show_status() {
     if alive 'lidar.launch.py'; then
         if check_topic scan 14; then echo "  ${C_GREEN}✓${C_OFF} scan 数据流正常"; else echo "  ${C_RED}✗${C_OFF} scan 无数据"; fi
     fi
+    if [ -f /tmp/robot_camera_required ] || alive 'camera_container'; then
+        if camera_topics_ok; then echo "  ${C_GREEN}✓${C_OFF} camera RGB/depth/info 数据流正常"; else echo "  ${C_RED}✗${C_OFF} camera 数据流异常"; fi
+    fi
     local shm
     shm=$(ls /dev/shm/ 2>/dev/null | command grep -c fastrtps)
     echo "  SHM 段数: $shm"
@@ -369,7 +396,6 @@ show_status() {
     echo "  网页: http://${ip:-?}:8090"
 }
 
-# ---------- 13.1.5 RTAB-VSLAM 三维建图 ----------
 cam_usb_prep() {
     # 相机四件套: usbfs内核缓冲上限 + 声卡驱动抢接口 ×2 + 彩色头被uvcvideo占/usbfs残留
     # usbfs_memory_mb默认16MB: libuvc用户态深度流(isoc缓冲)1分钟内耗尽→深度流死,
@@ -403,7 +429,6 @@ cam_usb_prep() {
 
 cam_healthy() {
     # 判活只看真故障: RTPS_TRANSPORT 的 SHM init_port Failed 是 kill -9 残锁噪音,
-    # UDP 回退后相机照常工作, 不能当相机死了(12:37 假阳性教训)
     pgrep -f camera_container >/dev/null \
         && ! command grep 'Failed' $LOGDIR/camera.log 2>/dev/null | command grep -qv RTPS_TRANSPORT
 }
@@ -432,7 +457,6 @@ camera_cold_start() {
     else
         err "相机启动异常, 看 $LOGDIR/camera.log"; return 1
     fi
-    # 相机 USB 复位会连坐集线器上的底盘串口重枚举(11-14 实锤: 底盘主进程
     # serial write Errno5 暴毙, 电量/IMU/odom 全静默, 极像"检测被搞没了") —
     # 冷启动完必查底盘, 死了自动拉起(此刻尚未配对建图, odom 清零无害)
     if ! check_topic odom 8; then
@@ -442,11 +466,22 @@ camera_cold_start() {
     fi
 }
 
+
+camera_heal() {
+    if camera_topics_ok; then
+        log "相机真实数据流正常, 无需恢复"
+        return 0
+    fi
+    warn "相机容器或 RGB/Depth/CameraInfo 数据流异常, 执行冷重启"
+    camera_cold_start || return 1
+    camera_topics_ok || { err "相机冷重启后数据流仍异常"; return 1; }
+    touch /tmp/robot_camera_required
+    log "相机真实数据流已恢复"
+}
+
 pairing_rounds() {
     # $@=轮次号; 返回0=配对成功(db写入节点). 每轮: 杀旧(含壳树)→launch→等detection行→轮询db
-    # 11-13 复盘: 连成功轮前40秒也在挨饿——满载Nano上DDS发现+首轮同步就是慢热,
     # 旧脚本80秒判死重开纯属误杀. 现在每轮耐心撑到100秒, db一写入立刻收工.
-    # 11-14 加: "没配上"有两种死法, 盲等100秒×9轮=15分钟白烧不可接受 —
     #   死法A: 同步真挨饿(慢热, 值得等) → 日志只有 'Did not receive';
     #   死法B: 同步通了但查TF炸('Could not convert rgb/depth') → 值得立即重拉桥,
     #          等满100秒也修不好(tf_fresh桥死了不会再活过来).
@@ -472,7 +507,6 @@ pairing_rounds() {
             fi
             # 快速失败: TF链故障检出 → 重拉桥, 杀本轮重开(全场最多自愈2次, 防打转).
             # 必须等轮内≥35秒才触发: rtabmap刚加入时TF握手窗内报几条convert错误是
-            # 正常的(11-14 实锤: 自愈重拉桥反而制造新断流窗, 恶性循环烧光轮次);
             # 真故障(桥死)的错误会持续增长, 35秒后仍在涨才是自愈信号.
             cvt=$(command grep -c 'Could not convert' $LOGDIR/rtabmap.log 2>/dev/null || true)
             age=$(( $(date +%s) - t0 ))
@@ -483,7 +517,6 @@ pairing_rounds() {
                 break
             fi
             if ! alive 'rtabmap_slam/rtabmap'; then gaveup=1; break; fi
-            # 数据流持续体检(11-14 加): 热相机跑1.5h+数据流会僵死(进程活/流死),
             # 启动时的体检门管不到配对中 — 挨饿轮内探不到 camera_info_sync 就地冷重启
             local age2=$(( $(date +%s) - t0 ))
             if [ $age2 -ge 40 ] && ! cidx_alive; then
@@ -506,7 +539,6 @@ pairing_rounds() {
 
 launch_bridges() {
     # 三座桥: 相机info戳桥(戳差268ms) / 底盘TF新鲜桥(落后0.7~2.7s) / 云图快照守护(结束渲染用)
-    # 先清旧桥! 桥不随会话死, 直接再起一套会×N堆叠(11-13实测5代同堂→负载21,页面卡死)
     for p in $(pids_of 'info_bridge\.py|tf_fresh\.py|cloud_sniffer\.py'); do sudo kill -9 "$p" 2>/dev/null; done
     sleep 2
     log "启动桥 (info_bridge + tf_fresh + cloud_sniffer)..."
@@ -515,7 +547,6 @@ launch_bridges() {
             bash -c "$ROS_SETUP >/dev/null 2>&1 && python3 /home/ubuntu/diag_tools/$bridge.py" \
             > $LOGDIR/$bridge.log 2>&1 &
     done
-    # 轮询验证(每0.5s, 最多10s): DDS CLIENT 首发现实测0.9s, 死等6秒纯浪费(11-14 提速)
     local nb=0 i2
     for i2 in $(seq 1 20); do
         nb=0
@@ -529,10 +560,8 @@ launch_bridges() {
 }
 
 cidx_alive() {
-    # 三路体检(v2): depth + camera_info_sync 双探 — 11-15 实锤 depth 会单独死
     # (热相机2.5h后isoc深度流衰减, rgb/info仍活) 旧单路体检抓不到.
     # 用 python rclpy 探针不用 ros2 CLI: CLI 自身加载3~4s+CLIENT首发现0.9s 塞 5s timeout
-    # 是误报机(11-14: 体检门连环误判, 把无辜的热相机白冷重启一轮)
     sudo env $DDS_ENV bash -c "$ROS_SETUP >/dev/null 2>&1 && timeout 20 python3 -c \"
 import rclpy, time
 from sensor_msgs.msg import CameraInfo
@@ -549,12 +578,10 @@ exit(0 if got[0] else 1)
 }
 
 start_rtabmap() {
-    ensure_ddsserver || return 1
-    # 旧桥 + 旧launch壳树先清(壳不退会逐轮堆叠, 11-13实测5代同堂→load21)
+    ensure_ros_environment || return 1
     for p in $(pids_of 'info_bridge\.py|tf_fresh\.py|cloud_sniffer\.py'); do sudo kill -9 "$p" 2>/dev/null; done
     for p in $(pids_of 'rtabmap_rgbd[.]launch|depth_cam[_]link'); do sudo kill -9 $p 2>/dev/null; done
     sleep 2
-    # 相机热复用优先(11-14 恢复): 旧定论"旧相机锁存的静态TF对新UDP参与者不可达"已被
     # tf_fresh v2 覆盖 — 静态TF(camera_link⇒光学系)现在按5Hz周期重播在/tf(volatile),
     # 热相机照样能被 rtabmap 看见. 热复用省 USB硬复位15s+起进程30s (~45秒), 免碰集线器
     # (碰集线器会连坐底盘重枚举, 底盘recv_task死=IMU/电量静默). 体检门兜底照旧.
@@ -564,7 +591,6 @@ start_rtabmap() {
         camera_cold_start || return 1
     fi
     # CPU 调度: 降非关键(joint_state/web), 抬 TF/odom 之源(底盘+odom_publisher).
-    # 11-14 教训: 旧版把 ros_robot_controller 也 renice 15(注释还写着"TF之源必须吃CPU",
     # 实际反手降到最低档) → 满载时 odom 管线饥饿 → 位姿戳滞后 → rtabmap yaw 先验误差
     # 原地转一圈可累计十几度 → 点云错位重影 = 图"撕裂".
     for pat in 'joint_state_publisher' 'server\.py'; do
@@ -575,7 +601,6 @@ start_rtabmap() {
     done
     launch_bridges || return 1
     # 体检门: 15秒内探不到 camera_info_sync → 热相机就地冷重启(相机+桥全套), 冷相机则报错.
-    # (11-13 教训: 桥匹配不上/秒死时配对轮次全部白烧, 用户体验=永远在"配对中")
     local probe_t0=$(date +%s)
     until cidx_alive || [ $(( $(date +%s) - probe_t0 )) -gt 15 ]; do sleep 2; done
     if ! cidx_alive; then
@@ -636,7 +661,6 @@ rtabmap_confirm() {
 
 stop_rtabmap() {
     # SIGINT → 等自然退出(rtabmap收尾要存db, db越大越久) → 备份; 30秒不退才强杀.
-    # 旧版固定sleep 5后kill -9: 大db存到一半被砍 → 备份了个残库还没人知道.
     log "停 rtabmap (优雅退出会自动存 db 到 /root/.ros/, 最长等30秒)..."
     for p in $(pids_of 'rtabmap_slam/rtabmap'); do sudo kill -INT $p 2>/dev/null; done
     local i dbsz bak killed=0
@@ -655,8 +679,6 @@ stop_rtabmap() {
             && log "地图库已备份 → $bak ($((dbsz/1024))KB)"
         [ $killed -eq 1 ] && warn "该db是强杀所得, 用 RTAB-Map Database Viewer 打开验证"
     fi
-    # 停相机(11-15 恢复, 推翻11-14"不停相机"): astra驱动在唯一depth订阅者(rtabmap)
-    # 退出后深度流停止且不再恢复(三轮实锤: 每次stop后depth死→下次热复用必挨饿)
     # — 热复用是伪优化, 停机冷重启相机是必要成本(45s). 换来的是配对确定15s.
     log "停相机..."
     for p in $(pids_of 'astra.launch.py|camera_container'); do sudo kill -INT $p 2>/dev/null; done
@@ -672,35 +694,61 @@ stop_rtabmap() {
 # ---------- 主流程 ----------
 case "${1:-all}" in
     stop)
+        stop_supervisor
+        rm -f /tmp/robot_camera_required
         stop_all ;;
     status)
         show_status ;;
     lidar-heal)
         usb_fix_power; lidar_heal ;;
+    camera-heal)
+        camera_heal ;;
+    supervisor)
+        exec /home/ubuntu/diag_tools/robot_supervisor.sh ;;
+    full)
+        stop_supervisor
+        bash "$0" all || exit 1
+        camera_heal || exit 1
+        touch /tmp/robot_camera_required
+        start_supervisor
+        show_status ;;
     chassis)
+        supervisor_was_running=0
+        alive 'diag_tools/robot_supervisor[.]sh' && supervisor_was_running=1
+        stop_supervisor
         stop_pattern 'controller.launch.py'
         # launch 死了子节点不一定跟着死 — 失败重启会叠双层栈(双IMU/双odom污染EKF+锁SHM端口)
-        for pat in ekf_filter_node ros_robot_controller odom_publisher servo_controller \
+        for pat in ekf_filter_node ros_robot_controller odom_publisher cmd_vel_mux servo_controller \
                    'imu_calib|apply_calib' complementary_filter robot_state_publisher joint_state_publisher; do
             stop_pattern "$pat" >/dev/null 2>&1
         done
-        usb_fix_power; link_devs; start_chassis ;;
+        usb_fix_power; link_devs; start_chassis
+        [ "$supervisor_was_running" -eq 1 ] && start_supervisor
+        ;;
     lidar)
+        supervisor_was_running=0
+        alive 'diag_tools/robot_supervisor[.]sh' && supervisor_was_running=1
+        stop_supervisor
         stop_pattern 'lidar.launch.py'
         # launch 死了子节点不一定跟着死 — 必须显式清, 否则出"幽灵filter双发/scan"害死SLAM
         stop_pattern 'sllidar_node'; stop_pattern 'laser_filters'
-        usb_fix_power; link_devs; lidar_heal; start_lidar ;;
+        usb_fix_power; link_devs; lidar_heal; start_lidar
+        [ "$supervisor_was_running" -eq 1 ] && start_supervisor
+        ;;
     web)
-        stop_pattern 'server\.py'; start_web ;;
+        supervisor_was_running=0
+        alive 'diag_tools/robot_supervisor[.]sh' && supervisor_was_running=1
+        stop_supervisor
+        stop_pattern 'server\.py'; start_web
+        [ "$supervisor_was_running" -eq 1 ] && start_supervisor
+        ;;
     nav)
-        # 幂等重启: 先清旧栈 (launch/map_server 残留会同名冲突, 11-20 实锤)
         bash "$0" nav-stop
         # 底盘/雷达没跑就先全量启动再导航
         if ! alive 'controller.launch.py' || ! alive 'lidar.launch.py'; then
             warn "底盘/雷达未运行, 先全量启动..."
             bash "$0" all || { err "全量启动失败"; exit 1; }
         fi
-        # 11-20 实锤: 建图与导航互斥(抢 /map 发布 + map->odom TF), 网页按钮有门控
         # 但脚本直调没有 → slam_toolbox 5Hz 发图把 ekf 的匹配场污染, acc 永远 0.
         # 起导航前先清两种建图(不存图 — 导航的前提就是建图已结束存好图)
         if alive 'slam_(base|async)[.]launch[.]py' || alive 'rtabmap_slam/rtabmap'; then
@@ -711,7 +759,6 @@ case "${1:-all}" in
             sleep 2
         fi
         start_nav || exit 1
-        # 11-23: 蒙特卡洛全图假设评估做初定位 (粒子滤波的确定性网格极限:
         # 全图粗搜→细搜, 静止可用, 区分度极好 — 全图均值0.056 vs 真值0.84).
         # 成功 → 该位姿接 EKF 融合跟踪; 失败 → 人工校准兜底.
         mout=""
@@ -739,7 +786,6 @@ case "${1:-all}" in
         log "导航就绪 (蒙特卡洛初定位 + EKF 融合跟踪) — 可点图导航" ;;
     nav-loc)
         # 人工校准定位: nav-loc x y yaw° → 以该位姿起 ekf_loc (发 map->odom TF)
-        # 11-23: 网页「📍校准位置」的后端. 自动 global_loc 多解歧义已移除.
         if [ $# -lt 4 ]; then err "用法: start_robot.sh nav-loc x y yaw°"; exit 1; fi
         stop_pattern 'ekf_loc\.py'
         sleep 1
@@ -750,16 +796,13 @@ case "${1:-all}" in
         stop_pattern 'ekf_loc\.py'
         stop_pattern 'nav_ekf\.launch\.py'
         stop_pattern 'nav_standalone\.launch\.py'
-        # 11-20 实锤: launch 被 SIGINT/TERM 只退出自己, 子进程每次都成孤儿(PPID=1)
         # → 下轮同名冲突/组件加载卡死. container 与 nav2 独立节点都显式清.
         stop_pattern 'component_container_isolated'
         stop_pattern 'nav2_'
         log "导航/定位已停止" ;;
     rtabmap)
-        # 13.1.5 RTAB-VSLAM 三维建图 (底盘+雷达须已跑)
         if ! alive 'controller.launch.py'; then
             # 不再自动 bash $0 all: all 会 stop_all 杀掉调用方(server.py 触发时=流程自杀,
-            # 11-15 run11 实锤), 且全量启动中途失败会留下"半启动"状态没人收尾.
             err "底盘未运行 — 先跑 ~/start_robot.sh, 再开3D建图"
             exit 1
         fi
@@ -781,11 +824,15 @@ case "${1:-all}" in
     rtabmap-stop)
         stop_rtabmap ;;
     all|*)
+        stop_supervisor
         stop_all
+        # The base stack starts without a camera. Remove the old health marker
+        # before its intermediate status check. `full` recreates it after the
+        # camera stream has been verified.
+        rm -f /tmp/robot_camera_required
         usb_fix_power
         link_devs || { err "设备识别失败, 先排查 USB"; exit 1; }
         lidar_heal || warn "雷达硬件探测不过, 仍然尝试启动..."
-        # 失败不 exit(旧版直接放弃→雷达/web全不起→整台车看起来死了, 11-15 run11 实锤):
         # 多为 DDS 冷启动窗口内探针超时误报(底盘进程实际已活), robot_watchdog 每30s
         # 探流兜底, 断流自动重启底盘.
         start_chassis || warn "底盘未就绪(多为DDS冷启动探针误报) — 继续, 看护将自动探测兜底"

@@ -10,6 +10,8 @@ buf = tf2_ros.Buffer()
 tf2_ros.TransformListener(buf, n)
 t0 = time.time()
 first = None
+last_printed = -1
+x = y = yaw = 0.0
 while time.time() - t0 < 60:
     rclpy.spin_once(n, timeout_sec=0.05)
     try:
@@ -21,11 +23,16 @@ while time.time() - t0 < 60:
         if first is None:
             first = (now, x, y, yaw)
             print(f'  t={now:5.1f}s  x={x:+.3f} y={y:+.3f} yaw={math.degrees(yaw):+7.1f}°')
-        elif int(now) % 10 == 0 and abs(now - (last_printed if 'last_printed' in dir() else -1)) < 0.1:
-            pass
+        elif int(now) % 10 == 0 and abs(now - last_printed) >= 0.1:
+            print(f'  t={now:5.1f}s  x={x:+.3f} y={y:+.3f} yaw={math.degrees(yaw):+7.1f}°')
+            last_printed = now
         time.sleep(0.1)
     except Exception:
         time.sleep(0.1)
+if first is None:
+    print('60秒内没有收到 odom→base_footprint TF')
+    rclpy.shutdown()
+    raise SystemExit(2)
 dx, dy = x - first[1], y - first[2]
 dyaw = math.degrees(yaw - first[3])
 print(f'  t={time.time()-t0:5.1f}s  x={x:+.3f} y={y:+.3f} yaw={math.degrees(yaw):+7.1f}°')

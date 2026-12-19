@@ -1,4 +1,0 @@
-<CycloneDDS><Domain><General>
-  <AllowMulticast>false</AllowMulticast>
-  <Peers><Peer address="udp/127.0.0.1"/></Peers>
-</General></Domain></CycloneDDS>

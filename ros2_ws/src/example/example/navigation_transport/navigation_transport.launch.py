@@ -9,7 +9,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction, OpaqueFunction, TimerAction
 
 def launch_setup(context):
-    compiled = os.environ['need_compile']
+    compiled = os.environ.get('need_compile', 'False')
     if compiled == 'True':
         description_package_path = get_package_share_directory('jetauto_description')
         slam_package_path = get_package_share_directory('slam')
@@ -26,8 +26,8 @@ def launch_setup(context):
     broadcast = LaunchConfiguration('broadcast', default='false')
     place_without_color = LaunchConfiguration('place_without_color', default='true')
     place_position = LaunchConfiguration('place_position', default="[1.0, 1.0, 0.0, 0.0, 0.0]")
-    robot_name = LaunchConfiguration('robot_name', default=os.environ['HOST'])
-    master_name = LaunchConfiguration('master_name', default=os.environ['MASTER'])
+    robot_name = LaunchConfiguration('robot_name', default=os.environ.get('HOST', '127.0.0.1'))
+    master_name = LaunchConfiguration('master_name', default=os.environ.get('MASTER', '127.0.0.1'))
 
     map_name_arg = DeclareLaunchArgument('map', default_value=map_name)
     debug_arg = DeclareLaunchArgument('debug', default_value=debug)

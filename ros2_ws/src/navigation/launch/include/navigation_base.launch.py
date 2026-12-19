@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 
-from launch import LaunchDescription
+from launch import LaunchDescription, LaunchService
 from launch_ros.actions import LoadComposableNodes
 from launch_ros.descriptions import ComposableNode
 from launch.substitutions import LaunchConfiguration
@@ -9,7 +9,7 @@ from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable, Opaque
 
 def launch_setup(context):
     # Get the launch directory
-    compiled = os.environ['need_compile']
+    compiled = os.environ.get('need_compile', 'False')
     if compiled == 'True':
         navigation_package_path = get_package_share_directory('navigation')
     else:
@@ -125,7 +125,7 @@ def launch_setup(context):
                 name='velocity_smoother',
                 parameters=[params_file],
                 remappings=remappings +
-                           [('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel')]),
+                           [('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel_nav')]),
             ComposableNode(
                 package='nav2_lifecycle_manager',
                 plugin='nav2_lifecycle_manager::LifecycleManager',

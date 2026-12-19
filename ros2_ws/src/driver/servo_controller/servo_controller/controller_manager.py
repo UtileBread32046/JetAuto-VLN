@@ -5,7 +5,6 @@
 import os
 import time
 import rclpy
-import threading
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 from sensor_msgs.msg import JointState
@@ -16,9 +15,8 @@ from servo_controller.joint_trajectory_action_controller import JointTrajectoryA
 
 class ControllerManager(Node):
     def __init__(self, name):
-        rclpy.init()
         super().__init__(name, allow_undeclared_parameters=True, automatically_declare_parameters_from_overrides=True)  # 允许未声明的参数
-        self.machine_type = os.environ.get('MACHINE_TYPE')
+        self.machine_type = os.environ.get('MACHINE_TYPE', 'JetAuto')
         if self.machine_type != 'JerRover_Acker':
             self.joints = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'r_joint']
         else:
@@ -44,6 +42,10 @@ class ControllerManager(Node):
             controller = self.get_parameters_by_prefix(i)
             controllers = [self.controllers[joint_name] for joint_name in controller['joint_controllers'].value]
             self.controllers[i] = JointTrajectoryActionController(self.servo_manager, i, controllers)
+        self._managed_nodes = [self.servo_manager] + [
+            controller for controller in self.controllers.values()
+            if isinstance(controller, Node)
+        ]
 
         self.joint_states_pub = self.create_publisher(JointState, '~/joint_states', 1)
         self.servo_states_pub = self.create_publisher(ServoStateList, '~/servo_states', 1)
@@ -58,7 +60,7 @@ class ControllerManager(Node):
         self.client = self.create_client(Trigger, namespace + '/ros_robot_controller/init_finish')
         self.client.wait_for_service()
 
-        threading.Thread(target=self.publish_joint_states, daemon=True).start()
+        self.create_timer(0.02, self.publish_joint_states)
         self.create_service(Trigger, '~/init_finish', self.get_node_state)
         self.get_logger().info('\033[1;32m%s\033[0m' % 'start')
 
@@ -72,32 +74,48 @@ class ControllerManager(Node):
     def joint_controller_callback(self, msg):
         for name, positon in zip(msg.name, msg.position):
             if name in self.controllers:
-                self.servo_manager.set_position(self.controllers[name].servo_id, self.controllers[name].pos_rad_to_pulse(positon))
-                time.sleep(0.005)
+                controller = self.controllers[name]
+                self.servo_manager.set_single_position(
+                    controller.servo_id, controller.pos_rad_to_pulse(positon), 0.02)
 
     def publish_joint_states(self):
-        while True:
-            msg = JointState()
-            msg.header.stamp = self.clock.now().to_msg()
-            msg.header.frame_id = self.base_frame
-            positions = self.servo_manager.get_position()
-            servos_msg = ServoStateList()
-            servos_msg.header = msg.header
-            for i in positions:
-                msg.name.append(positions[i].name)
-                msg.position.append(self.controllers[positions[i].name].pos_pulse_to_rad(positions[i].position))
-                
-                servo_msg = ServoState()
-                servo_msg.id = int(i)
-                servo_msg.position = int(positions[i].position)
-                servos_msg.servo_state.append(servo_msg)
-            self.joint_states_pub.publish(msg)
-            self.servo_states_pub.publish(servos_msg)
-            time.sleep(0.02)
+        # This function is called by a ROS timer. A blocking loop here would
+        # permanently occupy the executor and starve every service/action in
+        # the controller manager.
+        msg = JointState()
+        msg.header.stamp = self.clock.now().to_msg()
+        msg.header.frame_id = self.base_frame
+        positions = self.servo_manager.get_position()
+        servos_msg = ServoStateList()
+        servos_msg.header = msg.header
+        for i in positions:
+            msg.name.append(positions[i].name)
+            msg.position.append(self.controllers[positions[i].name].pos_pulse_to_rad(positions[i].position))
+
+            servo_msg = ServoState()
+            servo_msg.id = int(i)
+            servo_msg.position = int(positions[i].position)
+            servos_msg.servo_state.append(servo_msg)
+        self.joint_states_pub.publish(msg)
+        self.servo_states_pub.publish(servos_msg)
 
 def main():
+    rclpy.init()
     node = ControllerManager('controller_manager')
-    rclpy.spin(node)  # 循环等待ROS2退出
+    # Trajectory execution waits on wall-clock segment durations. A single
+    # threaded executor would block cancel requests and all other controller
+    # services for the whole trajectory.
+    executor = rclpy.executors.MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    for child in node._managed_nodes:
+        executor.add_node(child)
+    try:
+        executor.spin()
+    finally:
+        for child in reversed(node._managed_nodes):
+            child.destroy_node()
+        node.destroy_node()
+        rclpy.shutdown()
 
 if __name__ == "__main__":
     main()

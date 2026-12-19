@@ -3,7 +3,7 @@
 用法: probe.py <topic> [N] [--field a.b[0].c] [--timeout S] [--type pkg/msg/Type]
   N 默认 20; --timeout 默认 15s
   --type 缺省时查内置映射; 映射外话题必须给 --type
-  (实测: Discovery Server 模式下空端点参与者图查询拿不到话题类型, 必须显式给)
+  话题类型未知时必须显式给 --type pkg/msg/Type
 退出码: 0=收到数据, 1=超时
 QoS: BEST_EFFORT+VOLATILE (兼容可靠/不可靠发布端)
 """
@@ -64,7 +64,7 @@ def main():
             pkg, typ = KNOWN[tail]
             type_str = f'{pkg}/msg/{typ}'
     if not type_str:
-        print(f'UNKNOWN-TYPE {topic}: 本机 DDS 图查询不可靠, 请给 --type pkg/msg/Type')
+        print(f'UNKNOWN-TYPE {topic}: 请给 --type pkg/msg/Type')
         sys.exit(2)
 
     rclpy.init()

@@ -8,11 +8,11 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction, OpaqueFunction, TimerAction
 
 def launch_setup(context):
-    compiled = os.environ['need_compile']
+    compiled = os.environ.get('need_compile', 'False')
     sim = LaunchConfiguration('sim', default='false').perform(context)
     slam_method = LaunchConfiguration('slam_method', default='slam_toolbox').perform(context)
-    master_name = LaunchConfiguration('master_name', default=os.environ['MASTER']).perform(context)
-    robot_name = LaunchConfiguration('robot_name', default=os.environ['HOST']).perform(context)
+    master_name = LaunchConfiguration('master_name', default=os.environ.get('MASTER', '127.0.0.1')).perform(context)
+    robot_name = LaunchConfiguration('robot_name', default=os.environ.get('HOST', '127.0.0.1')).perform(context)
 
     slam_method_arg = DeclareLaunchArgument('slam_method', default_value=slam_method)
     sim_arg = DeclareLaunchArgument('sim', default_value=sim)

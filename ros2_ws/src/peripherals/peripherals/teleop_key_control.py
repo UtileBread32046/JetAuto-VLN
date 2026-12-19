@@ -1,120 +1,84 @@
 #!/usr/bin/env python3
 # encoding: utf-8
-import math
+"""Small ROS 2 keyboard teleop client for the central command multiplexer."""
+
+import os
+import select
+import sys
+import termios
+import tty
+
 import rclpy
-from rclpy.node import Node
 from geometry_msgs.msg import Twist
-
-import sys, select, os
-if os.name == 'nt':
-  import msvcrt, time
-else:
-  import tty, termios
-
-if os.name != 'nt':
-    settings = termios.tcgetattr(sys.stdin)
+from rclpy.node import Node
 
 LIN_VEL = 0.2
 ANG_VEL = 0.5
 
-msg = """
-Control Your Robot!
----------------------------
-Moving around:
-        w
-   a    s    d
-CTRL-C to quit
-"""
-
-def getKey(settings):
-    if os.name == 'nt':
-        timeout = 0.1
-        startTime = rospy.get_time()
-        while True:
-            if msvcrt.kbhit():
-                if sys.version_info[0] >= 3:
-                    return msvcrt.getch().decode()
-                else:
-                    return msvcrt.getch()
-            elif time.time() - startTime > timeout:
-                return ''
-
-    tty.setraw(sys.stdin.fileno())
-    rlist, _, _ = select.select([sys.stdin], [], [], 0.1)
-    if rlist:
-        key = sys.stdin.read(1)
-    else:
-        key = ''
-
-    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, settings)
-    return key
 
 class TeleopControl(Node):
-    def __init__(self, name):
-        rclpy.init()
-        super().__init__(name)
+    def __init__(self):
+        super().__init__('teleop_control')
+        self.publisher = self.create_publisher(Twist, '/cmd_vel_teleop', 10)
+        self.linear = 0.0
+        self.angular = 0.0
+        self._terminal_settings = None
+        self._interactive = sys.stdin.isatty()
+        if self._interactive and os.name != 'nt':
+            self._terminal_settings = termios.tcgetattr(sys.stdin)
+            tty.setcbreak(sys.stdin.fileno())
+        self.create_timer(0.05, self._poll_keyboard)
+        self.get_logger().info('Keyboard teleop ready. Use w/a/s/d, Ctrl-C to quit.')
 
-        self.cmd_vel = self.create_publisher(Twist,"controller/cmd_vel", 1)
+    def _poll_keyboard(self):
+        if not self._interactive:
+            return
+        readable, _, _ = select.select([sys.stdin], [], [], 0)
+        if not readable:
+            return
+        key = sys.stdin.read(1)
+        if key == 'w':
+            self.linear, self.angular = LIN_VEL, 0.0
+        elif key == 's':
+            self.linear, self.angular = -LIN_VEL, 0.0
+        elif key == 'a':
+            self.linear, self.angular = 0.0, ANG_VEL
+        elif key == 'd':
+            self.linear, self.angular = 0.0, -ANG_VEL
+        elif key in (' ', '\x03', 'q'):
+            self.linear = self.angular = 0.0
+            if key in ('\x03', 'q'):
+                rclpy.shutdown()
+        self._publish()
 
-        control_linear_vel = 0.0
-        control_angular_vel = 0.0
-        last_x = 0
-        last_z = 0
-        count = 0
+    def _publish(self):
+        msg = Twist()
+        msg.linear.x = self.linear
+        msg.angular.z = self.angular
+        self.publisher.publish(msg)
 
-        try:
-            print(msg)
-            while rclpy.ok():
-                key = getKey(settings)
-                if key == 'w':
-                    control_linear_vel = LIN_VEL
-                elif key == 'a':
-                    control_angular_vel = ANG_VEL
-                    control_linear_vel = 0.0
-                elif key == 'd':
-                    control_angular_vel = -ANG_VEL
-                    control_linear_vel = 0.0
-                elif key == 's':
-                    control_linear_vel = -LIN_VEL
-                elif key == '':
-                    control_angular_vel = 0.0
-                else:
-                    if (key == '\x03'):
-                        break
-                twist = Twist()
+    def destroy_node(self):
+        if rclpy.ok():
+            self.linear = self.angular = 0.0
+            self._publish()
+        if self._terminal_settings is not None:
+            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self._terminal_settings)
+            self._terminal_settings = None
+        super().destroy_node()
 
-                twist.linear.x = control_linear_vel
-                twist.linear.y = 0.0
-                twist.linear.z = 0.0
 
-                twist.angular.x = 0.0
-                twist.angular.y = 0.0
-                twist.angular.z = control_angular_vel
+def main(args=None):
+    rclpy.init(args=args)
+    node = TeleopControl()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
-                if last_x != control_linear_vel or last_z != control_angular_vel or control_angular_vel != 0:
-                    self.cmd_vel.publish(twist)
-                
-                last_x = control_linear_vel
-                last_z = control_angular_vel
-        except BaseException as e:
-            print(e)
 
-        finally:
-            twist = Twist()
-            twist.linear.x = 0.0
-            twist.linear.y = 0.0
-            twist.linear.z = 0.0
-            twist.angular.x = 0.0
-            twist.angular.y = 0.0
-            twist.angular.z = 0.0
-            self.cmd_vel.publish(twist)
-
-        if os.name != 'nt':
-            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, settings)
-
-def main():
-    node = TeleopControl('teleop_control')
-    rclpy.spin(node)  # 循环等待ROS2退出
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

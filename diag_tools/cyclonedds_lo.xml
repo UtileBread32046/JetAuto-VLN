@@ -1,1 +1,0 @@
-<CycloneDDS><Domain><General><Interfaces><NetworkInterface autodetermine="lo"/></Interfaces><AllowMulticast>default</AllowMulticast></General></Domain></CycloneDDS>

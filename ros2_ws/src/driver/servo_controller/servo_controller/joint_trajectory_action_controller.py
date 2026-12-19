@@ -4,7 +4,10 @@
 # @Date: 2023/11/10
 import time
 from rclpy.node import Node
-from rclpy.action import ActionServer
+from rclpy.action import ActionServer, CancelResponse
+from rclpy.duration import Duration
+from rclpy.time import Time
+from rclpy.callback_groups import ReentrantCallbackGroup
 from control_msgs.action import FollowJointTrajectory
 
 class Segment:
@@ -29,7 +32,6 @@ class JointTrajectoryActionController(Node):
 
         self.goal_constraints = []
         self.trajectory_constraints = []
-        ns = controller_namespace + '/joint_trajectory_action_node/constraints'
         for joint in self.joint_names:
             self.goal_constraints.append(-1)
             self.trajectory_constraints.append(-1)
@@ -44,7 +46,14 @@ class JointTrajectoryActionController(Node):
         self.feedback_msg.actual.velocities = [0.0] * self.num_joints
         self.feedback_msg.error.positions = [0.0] * self.num_joints
         self.feedback_msg.error.velocities = [0.0] * self.num_joints
-        self.action_server = ActionServer(self, FollowJointTrajectory, controller_namespace + '/follow_joint_trajectory', self.follow_trajectory_callback)
+        self.action_server = ActionServer(
+            self,
+            FollowJointTrajectory,
+            controller_namespace + '/follow_joint_trajectory',
+            self.follow_trajectory_callback,
+            cancel_callback=lambda cancel_request: CancelResponse.ACCEPT,
+            callback_group=ReentrantCallbackGroup(),
+        )
 
     def wait_action(self):
         if self.action_server.is_active():
@@ -61,24 +70,52 @@ class JointTrajectoryActionController(Node):
         if num_points == 0:  # 如果没有轨迹点则立刻返回
             msg = 'Incoming trajectory is empty'
             self.get_logger().error(msg)
+            result = FollowJointTrajectory.Result()
+            result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
             goal_handle.abort()
-            return
+            return result
 
-        lookup = []
-        for joint in self.joint_names:
-            lookup.append(traj.joint_names.index(joint))  # 将joint的顺序转为数字索引
+        missing = [joint for joint in self.joint_names if joint not in traj.joint_names]
+        if missing:
+            self.get_logger().error(f"Trajectory is missing joints: {', '.join(missing)}")
+            result = FollowJointTrajectory.Result()
+            result.error_code = FollowJointTrajectory.Result.INVALID_JOINTS
+            goal_handle.abort()
+            return result
+        lookup = [traj.joint_names.index(joint) for joint in self.joint_names]
         durations = [0.0] * num_points
 
+        def duration_seconds(duration):
+            return float(duration.sec) + float(duration.nanosec) * 1e-9
+
+        def time_seconds(value):
+            return value.nanoseconds * 1e-9
+
         # find out the duration of each segment in the trajectory
-        durations[0] = traj.points[0].time_from_start.sec  # 第一个点的时间戳
+        durations[0] = duration_seconds(traj.points[0].time_from_start)
 
         for i in range(1, num_points):
             # 下一个减去上一个的时间戳算出来就是这个轨迹运行需要的时间
-            durations[i] = (traj.points[i].time_from_start - traj.points[i - 1].time_from_start).sec
+            durations[i] = duration_seconds(
+                traj.points[i].time_from_start - traj.points[i - 1].time_from_start)
+            if durations[i] < 0.0:
+                result = FollowJointTrajectory.Result()
+                result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
+                self.get_logger().error('Trajectory timestamps must be monotonic')
+                goal_handle.abort()
+                return result
+
+        expected_positions = len(traj.joint_names)
+        if any(len(point.positions) != expected_positions for point in traj.points):
+            res = FollowJointTrajectory.Result()
+            res.error_code = FollowJointTrajectory.Result.INVALID_GOAL
+            self.get_logger().error('Every trajectory point must contain one position per joint')
+            goal_handle.abort()
+            return res
 
         if not traj.points[0].positions:  # 如果为空
-            res = FollowJointTrajectoryResult()
-            res.error_code = FollowJointTrajectoryResult.INVALID_GOAL
+            res = FollowJointTrajectory.Result()
+            res.error_code = FollowJointTrajectory.Result.INVALID_GOAL
             msg = 'First point of trajectory has no positions'
             self.get_logger().error(msg)
             goal_handle.abort()
@@ -86,14 +123,19 @@ class JointTrajectoryActionController(Node):
 
         trajectory = []
         current_time = self.get_clock().now() + Duration(seconds=0.01)
+        header_time = Time.from_msg(traj.header.stamp)
 
         for i in range(num_points):  # 遍历所有轨迹点，将他重新存储到列表里
             seg = Segment(self.num_joints)
 
-            if traj.header.stamp == Time(0.0):
-                seg.start_time = (current_time + traj.points[i].time_from_start).seconds - durations[i]
+            if header_time.nanoseconds == 0:
+                seg.start_time = (
+                    current_time + Duration.from_msg(traj.points[i].time_from_start)
+                ).nanoseconds * 1e-9 - durations[i]
             else:
-                seg.start_time = (traj.header.stamp + traj.points[i].time_from_start).seconds - durations[i]
+                seg.start_time = time_seconds(
+                    header_time + Duration.from_msg(traj.points[i].time_from_start)
+                ) - durations[i]
 
             seg.duration = durations[i]
 
@@ -103,23 +145,26 @@ class JointTrajectoryActionController(Node):
 
             trajectory.append(seg)
 
-        self.get_logger().info('Trajectory start requested at %.3lf, waiting...', traj.header.stamp.sec)
+        self.get_logger().info(
+            f'Trajectory start requested at {traj.header.stamp.sec:.3f}, waiting...'
+        )
 
-        while traj.header.stamp > current_time:
-            current_time = self.get_clock().now()
-            time.sleep(0.001)
+        if header_time.nanoseconds:
+            while time_seconds(header_time) > time_seconds(current_time):
+                current_time = self.get_clock().now()
+                time.sleep(0.001)
 
-        end_time = traj.header.stamp + Duration(seconds=sum(durations))
-        seg_end_times = [Time(seconds=trajectory[seg].start_time + durations[seg]) for seg in
-                         range(len(trajectory))]
-
-        self.get_logger().info('Trajectory start time is %.3lf, end time is %.3lf, total duration is %.3lf',
-                               current_time.seconds,
-                               end_time.seconds, sum(durations))
+        end_time = (current_time + Duration(seconds=sum(durations)))
+        self.get_logger().info(
+            f'Trajectory start time is {time_seconds(current_time):.3f}, '
+            f'end time is {time_seconds(end_time):.3f}, '
+            f'total duration is {sum(durations):.3f}'
+        )
 
         for seg in range(len(trajectory)):
             self.get_logger().debug('current segment is %d time left %f cur time %f' % (
-                seg, durations[seg] - (current_time.seconds - trajectory[seg].start_time), current_time.seconds))
+                seg, durations[seg] - (time_seconds(current_time) - trajectory[seg].start_time),
+                time_seconds(current_time)))
             self.get_logger().debug('goal positions are: %s' % str(trajectory[seg].positions))
 
             # first point in trajectories calculated by OMPL is current position with duration of 0 seconds, skip it
@@ -128,25 +173,28 @@ class JointTrajectoryActionController(Node):
                 continue
 
             position = []
-            for joint in self.self.joint_names:
+            for joint in self.joint_names:
                 j = self.joint_names.index(joint)
                 desired_position = trajectory[seg].positions[j]
                 self.feedback_msg.desired.positions[j] = desired_position
                 servo_id = self.joint_to_controller[joint].servo_id
-                pos = self.joint_to_controller[joint].pos_rad_to_raw(desired_position)
+                pos = self.joint_to_controller[joint].pos_rad_to_pulse(desired_position)
                 position.append((servo_id, pos))
 
             for id_, pos_ in position:
-                self.servo_manager.set_position(id_, pos_, durations[seg])
+                self.servo_manager.set_single_position(id_, pos_, durations[seg])
 
-            while current_time < seg_end_times[seg]:
+            segment_end_seconds = trajectory[seg].start_time + durations[seg]
+            while time_seconds(current_time) < segment_end_seconds:
                 # heck if new trajectory was received, if so abort current trajectory execution
                 # by setting the goal to the current position c
                 if goal_handle.is_cancel_requested:
-                    msg = 'New trajectory received. Exiting.'
+                    msg = 'Trajectory cancel requested. Exiting.'
                     self.get_logger().info(msg)
-                    goal_handle.abort()
-                    return
+                    goal_handle.canceled()
+                    result = FollowJointTrajectory.Result()
+                    result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
+                    return result
 
                 time.sleep(0.001)
                 current_time = self.get_clock().now()
@@ -155,7 +203,7 @@ class JointTrajectoryActionController(Node):
             for j, joint in enumerate(self.joint_names):
                 if self.trajectory_constraints[j] > 0 and self.feedback_msg.error.positions[j] > self.trajectory_constraints[j]:
                     res = FollowJointTrajectory.Result()
-                    res.error_code = FollowJointTrajectoryResult.PATH_TOLERANCE_VIOLATED
+                    res.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
                     msg = 'Unsatisfied position constraint for %s, trajectory point %d, %f is larger than %f' % \
                           (joint, seg, self.feedback_msg.error.positions[j], self.trajectory_constraints[j])
                     self.get_logger().warn(msg)
@@ -167,7 +215,7 @@ class JointTrajectoryActionController(Node):
                                                       self.goal_constraints):
             if pos_constraint > 0 and abs(pos_error) > pos_constraint:
                 res = FollowJointTrajectory.Result()
-                res.error_code = FollowJointTrajectoryResult.GOAL_TOLERANCE_VIOLATED
+                res.error_code = FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
                 msg = 'Aborting because %s joint wound up outside the goal constraints, %f is larger than %f' % \
                       (joint, pos_error, pos_constraint)
                 self.get_logger().warn(msg)
@@ -176,6 +224,7 @@ class JointTrajectoryActionController(Node):
         else:
             msg = 'Trajectory execution successfully completed'
             self.get_logger().info(msg)
-            res = FollowJointTrajectoryResult()
-            res.error_code = FollowJointTrajectoryResult.SUCCESSFUL
+            res = FollowJointTrajectory.Result()
+            res.error_code = FollowJointTrajectory.Result.SUCCESSFUL
             goal_handle.succeed()
+        return res

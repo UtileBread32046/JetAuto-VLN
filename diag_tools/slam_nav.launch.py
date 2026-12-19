@@ -54,7 +54,7 @@ def generate_launch_description():
              name='velocity_smoother', output='screen',
              parameters=[params_file],
              remappings=remappings + [('cmd_vel', 'cmd_vel_nav'),
-                                      ('cmd_vel_smoothed', 'cmd_vel')]),
+                                      ('cmd_vel_smoothed', 'cmd_vel_nav')]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='lifecycle_manager_navigation', output='screen',
              parameters=[{'use_sim_time': False, 'autostart': True,

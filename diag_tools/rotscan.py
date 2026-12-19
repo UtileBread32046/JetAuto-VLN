@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # 360度旋转录帧: cmd_vel 0.3rad/s 转一圈, 每~20度存一帧JPEG
-import rclpy, time, math, os
+import rclpy, time, math, os, sys
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image
