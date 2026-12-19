@@ -5,7 +5,7 @@
 [![ROS2](https://img.shields.io/badge/ROS2-Humble-22314E?logo=ros&logoColor=white)](https://docs.ros.org/en/humble/)
 [![Platform](https://img.shields.io/badge/Jetson_Orin_Nano-4GB-76B900?logo=nvidia&logoColor=white)](https://www.nvidia.com/en-us/autonomous-machines-robotics/embedded-systems/jetson-orin/)
 [![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/版本-v1.5-success)](https://github.com/UtileBread32046/JetAuto-VLN/releases/tag/v1.5)
+[![Version](https://img.shields.io/badge/版本-v1.5.0-success)](https://github.com/UtileBread32046/JetAuto-VLN/releases/tag/v1.5.0)
 [![Depth Cam](https://img.shields.io/badge/深度相机-AstraProPlus-FF6F00)](https://www.orbbec.com/)
 
 **目标：给机器人一句自然语言指令（"去找沙发"），让它自主探索、语义理解、导航到目标——跑在 Jetson Orin Nano 上的视觉语言导航系统。**
